@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Maptorium GPS Gate
+Comment=NMEA splitter with a tray status icon
+Exec=maptorium-gps-gate
+Icon=find-location
+Terminal=false
+X-GNOME-Autostart-enabled=true

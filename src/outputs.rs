@@ -1,0 +1,237 @@
+//! Output sinks. Each subscribes to the hub's fan-out and restarts on failure.
+
+use crate::config::OutputConfig;
+use crate::hub::{LinkState, Reporter};
+use crate::serial;
+use bytes::Bytes;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::task::JoinSet;
+
+#[cfg(unix)]
+mod virtual_serial;
+
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+
+pub type Feed = broadcast::Sender<Bytes>;
+
+/// One output slot, identified to the hub by its index in the config list.
+struct Slot {
+    index: usize,
+    report: Reporter,
+}
+
+impl Slot {
+    fn up(&self, detail: impl Into<String>, clients: usize) {
+        let link = LinkState::Up {
+            detail: detail.into(),
+        };
+        self.report.output(self.index, link, clients);
+    }
+}
+
+/// Runs until cancelled from outside; a failed sink is reopened forever.
+pub async fn run(index: usize, config: OutputConfig, feed: Feed, report: Reporter) {
+    let slot = Slot { index, report };
+    loop {
+        slot.report.output(index, LinkState::Starting, 0);
+        let error = session(&config, &feed, &slot).await;
+        log::warn!("output {index}: {error}");
+        slot.report.output(index, LinkState::Down { error }, 0);
+        tokio::time::sleep(RETRY_DELAY).await;
+    }
+}
+
+/// Returns only on failure.
+async fn session(config: &OutputConfig, feed: &Feed, slot: &Slot) -> String {
+    let result = match config {
+        OutputConfig::TcpServer { bind } => tcp_server(*bind, feed, slot).await,
+        OutputConfig::Udp { target } => udp(*target, feed, slot).await,
+        OutputConfig::Serial { port, baud_rate } => {
+            let stream = serial::open(port, *baud_rate);
+            stream_to(stream, format!("{port} @ {baud_rate} baud"), feed, slot).await
+        }
+        OutputConfig::File { path } => {
+            let file = open_append(path).await;
+            stream_to(file, format!("appending to {}", path.display()), feed, slot).await
+        }
+        OutputConfig::VirtualSerial { link } => virtual_serial(link, feed, slot).await,
+    };
+    result.err().unwrap_or_else(|| "stopped".into())
+}
+
+/// Next sentence, terminated for the wire. Skips what a slow sink missed.
+async fn next_line(rx: &mut broadcast::Receiver<Bytes>) -> Bytes {
+    loop {
+        match rx.recv().await {
+            Ok(line) => return [&line[..], b"\r\n"].concat().into(),
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
+async fn tcp_server(bind: SocketAddr, feed: &Feed, slot: &Slot) -> Result<(), String> {
+    let listener = TcpListener::bind(bind)
+        .await
+        .map_err(|e| format!("{bind}: {e}"))?;
+    let detail = format!("listening on {bind}");
+    let mut clients = JoinSet::new();
+    slot.up(&detail, 0);
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (socket, peer) = accepted.map_err(|e| e.to_string())?;
+                log::info!("output {}: client {peer} connected", slot.index);
+                clients.spawn(serve_client(socket, feed.subscribe()));
+            }
+            Some(_) = clients.join_next() => {}
+        }
+        slot.up(&detail, clients.len());
+    }
+}
+
+async fn serve_client(mut socket: TcpStream, mut rx: broadcast::Receiver<Bytes>) {
+    let _ = socket.set_nodelay(true);
+    while socket.write_all(&next_line(&mut rx).await).await.is_ok() {}
+}
+
+async fn udp(target: SocketAddr, feed: &Feed, slot: &Slot) -> Result<(), String> {
+    let local: SocketAddr = match target {
+        SocketAddr::V4(_) => ([0, 0, 0, 0], 0).into(),
+        SocketAddr::V6(_) => (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let socket = UdpSocket::bind(local).await.map_err(|e| e.to_string())?;
+    socket.set_broadcast(true).map_err(|e| e.to_string())?;
+    let mut rx = feed.subscribe();
+    slot.up(format!("sending to {target}"), 0);
+    loop {
+        let line = next_line(&mut rx).await;
+        socket
+            .send_to(&line, target)
+            .await
+            .map_err(|e| format!("{target}: {e}"))?;
+    }
+}
+
+async fn stream_to(
+    sink: Result<impl AsyncWrite + Unpin, String>,
+    detail: String,
+    feed: &Feed,
+    slot: &Slot,
+) -> Result<(), String> {
+    let mut sink = sink?;
+    let mut rx = feed.subscribe();
+    slot.up(detail, 0);
+    loop {
+        sink.write_all(&next_line(&mut rx).await)
+            .await
+            .map_err(|e| e.to_string())?;
+        sink.flush().await.map_err(|e| e.to_string())?;
+    }
+}
+
+async fn open_append(path: &Path) -> Result<tokio::fs::File, String> {
+    tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(unix)]
+async fn virtual_serial(link: &Path, feed: &Feed, slot: &Slot) -> Result<(), String> {
+    let port = virtual_serial::VirtualPort::create(link)?;
+    let mut rx = feed.subscribe();
+    slot.up(format!("{} -> {}", link.display(), port.slave_name()), 0);
+    loop {
+        port.write(&next_line(&mut rx).await)?;
+    }
+}
+
+#[cfg(not(unix))]
+async fn virtual_serial(_link: &Path, _feed: &Feed, _slot: &Slot) -> Result<(), String> {
+    Err(
+        "virtual_serial works on Linux only; on Windows create a com0com pair \
+         and use a serial output on one end of it"
+            .into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub;
+    use tokio::io::AsyncReadExt;
+
+    /// Waits until the slot reports Up and returns its detail.
+    async fn wait_up(events: &mut tokio::sync::mpsc::UnboundedReceiver<hub::Event>) -> String {
+        loop {
+            match events.recv().await.unwrap() {
+                hub::Event::Output {
+                    link: LinkState::Up { detail },
+                    ..
+                } => return detail,
+                hub::Event::Output {
+                    link: LinkState::Down { error },
+                    ..
+                } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_server_sends_crlf_sentences_to_each_client() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = probe.local_addr().unwrap();
+        drop(probe);
+        let (feed, _) = broadcast::channel(16);
+        let (report, mut events) = hub::reporter();
+        let config = OutputConfig::TcpServer { bind };
+        let task = tokio::spawn(run(0, config, feed.clone(), report));
+        wait_up(&mut events).await;
+
+        let mut a = TcpStream::connect(bind).await.unwrap();
+        let mut b = TcpStream::connect(bind).await.unwrap();
+        while feed.receiver_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+        feed.send(Bytes::from_static(b"$A*41")).unwrap();
+        for client in [&mut a, &mut b] {
+            let mut buf = [0u8; 7];
+            client.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"$A*41\r\n");
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn file_output_appends_lines() {
+        let path = std::env::temp_dir().join(format!("gps-gate-out-{}.nmea", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (feed, _) = broadcast::channel(16);
+        let (report, mut events) = hub::reporter();
+        let task = tokio::spawn(run(
+            0,
+            OutputConfig::File { path: path.clone() },
+            feed.clone(),
+            report,
+        ));
+        wait_up(&mut events).await;
+
+        feed.send(Bytes::from_static(b"$A*41")).unwrap();
+        feed.send(Bytes::from_static(b"$B*42")).unwrap();
+        let expected = "$A*41\r\n$B*42\r\n";
+        while std::fs::read_to_string(&path).unwrap_or_default() != expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        task.abort();
+        std::fs::remove_file(path).unwrap();
+    }
+}
