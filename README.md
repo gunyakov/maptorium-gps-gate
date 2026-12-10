@@ -63,18 +63,39 @@ The config file is created on first start:
 Linux `~/.config/maptorium-gps-gate/config.json`,
 Windows `%APPDATA%\maptorium-gps-gate\config.json`.
 
+## Install
+
+- **Debian, Ubuntu, Mint**: the `.deb` from [Releases](https://github.com/gunyakov/maptorium-gps-gate/releases)
+  (amd64 and arm64): `sudo apt install ./maptorium-gps-gate_*.deb`.
+- **openSUSE, Fedora**: rpms from the openSUSE Build Service,
+  [home:GoodZon:maptorium](https://build.opensuse.org/project/show/home:GoodZon:maptorium).
+- **Windows 10/11**: the `-setup.exe` from Releases (installs for the current user, no
+  administrator rights; optional autostart), or the portable zip.
+
 ## Run
 
 ```sh
-cargo build --release
-./target/release/maptorium-gps-gate [--config FILE] [--no-tray]
+maptorium-gps-gate [--config FILE] [--no-tray]
 ```
 
 - Linux tray uses StatusNotifierItem over D-Bus (KDE, XFCE systray, GNOME with the
   AppIndicator extension); no GTK needed. Without a tray host the gate runs headless.
-  Autostart: copy `contrib/maptorium-gps-gate.desktop` to `~/.config/autostart/`.
+  Autostart: `cp /usr/share/applications/maptorium-gps-gate.desktop ~/.config/autostart/`.
 - Serial ports on Linux need the `dialout` group: `sudo usermod -aG dialout $USER`.
-- Windows release builds have no console window; quit from the tray menu.
+- Windows release builds have no console window; quit from the tray menu. The first
+  start may ask the firewall to allow the TCP output for other machines.
+
+## Build and package
+
+```sh
+cargo build --release
+sh packaging/build-deb.sh                  # dist/*.deb
+sh packaging/build-windows.sh              # Git Bash + Inno Setup 6 + 7-Zip
+sh packaging/obs/publish.sh <osc checkout> v0.1.0   # rpms on OBS
+```
+
+A tag `v<version>` builds the debs and the Windows installer in GitHub Actions and
+publishes them as a release.
 
 ## Topologies
 
