@@ -1,6 +1,6 @@
 //! StatusNotifierItem over D-Bus (KDE, XFCE, GNOME with AppIndicator); no GTK needed.
 
-use super::{ICON_SIZE, Summary, dot_rgba};
+use super::{ICON_SIZE, Summary, dot_rgba, open_settings};
 use crate::hub::Snapshot;
 use ksni::TrayMethods;
 use tokio::runtime::Runtime;
@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 struct GateTray {
     summary: Summary,
+    settings_url: String,
     shutdown: CancellationToken,
 }
 
@@ -19,6 +20,10 @@ impl ksni::Tray for GateTray {
 
     fn title(&self) -> String {
         "Maptorium GPS Gate".into()
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        open_settings(&self.settings_url);
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -53,6 +58,12 @@ impl ksni::Tray for GateTray {
             label(&self.summary.detail).into(),
             ksni::MenuItem::Separator,
             StandardItem {
+                label: "Open settings".into(),
+                activate: Box::new(|tray: &mut Self| open_settings(&tray.settings_url)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Quit".into(),
                 activate: Box::new(|tray: &mut Self| tray.shutdown.cancel()),
                 ..Default::default()
@@ -66,12 +77,14 @@ impl ksni::Tray for GateTray {
 pub fn run(
     runtime: &Runtime,
     mut snapshots: watch::Receiver<Snapshot>,
+    settings_url: String,
     shutdown: CancellationToken,
 ) {
     runtime.block_on(async move {
         let summary = Summary::of(&snapshots.borrow_and_update().status);
         let tray = GateTray {
             summary: summary.clone(),
+            settings_url,
             shutdown: shutdown.clone(),
         };
         let handle = match tray.spawn().await {

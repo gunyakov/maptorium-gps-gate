@@ -1,5 +1,5 @@
-//! Tray icon: green while NMEA arrives, red otherwise. Quit is the only action;
-//! settings live in the HTTP API.
+//! Tray icon: green while NMEA arrives, red otherwise. Its menu opens the
+//! settings page in the browser, or quits.
 
 use crate::hub::{LinkState, Status};
 
@@ -53,6 +53,27 @@ fn detail(status: &Status) -> String {
     match (fix.valid, fix.latitude, fix.longitude) {
         (true, Some(lat), Some(lon)) => format!("{lat:.5}, {lon:.5}"),
         _ => "no position fix".into(),
+    }
+}
+
+/// Opens the settings page in the default browser, without waiting for it.
+pub fn open_settings(url: &str) {
+    #[cfg(windows)]
+    let mut command = {
+        let mut c = std::process::Command::new("rundll32.exe");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    match command.spawn() {
+        // Reaped on its own thread, so no zombie is left behind.
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => log::warn!("cannot open {url}: {e}"),
     }
 }
 

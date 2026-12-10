@@ -2,7 +2,7 @@
 
 Reads NMEA 0183 from one GPS source and shares it with many programs at once,
 in the spirit of Franson GPSGate. Runs on Linux and Windows. Settings are changed
-over a small HTTP JSON API; a tray icon shows the state:
+in a built-in web page (with an optional admin password); a tray icon shows the state:
 
 - **green**: valid NMEA sentences are arriving;
 - **red**: nothing valid for `no_data_timeout_secs` (hover it to see why).
@@ -28,21 +28,44 @@ A lost source is retried every 3 s. Only lines with a valid checksum are passed 
 | `virtual_serial` | `link`               | Linux: a pseudo-terminal behind a symlink, e.g. `/tmp/ttyGPS0`; open it like any serial port |
 | `file`           | `path`               | appends every sentence to a log |
 
+## Settings page
+
+Open `http://127.0.0.1:8947/` in a browser, or click the tray icon (Linux: left click,
+Windows: double click; or "Open settings" in its menu). The page shows the live status,
+fix and incoming NMEA, and edits the input, the outputs and the gate's own settings.
+It follows the browser language (English or Russian).
+
+**Admin password.** Without one, anyone who opens the page can change the settings. That
+is fine while the page listens on `127.0.0.1` (this computer only). Before setting
+`http_bind` to `0.0.0.0:8947` to reach the page from other machines, set a password in
+the page's "Admin password" card. Then status stays public, and the settings need a login
+(a session cookie, valid for 7 days or until the gate restarts). The page speaks plain
+HTTP, so the password crosses the network unencrypted. Use it on a trusted network only.
+
+To reset a forgotten password, stop the gate and delete `config.auth.json` beside the
+config file.
+
 ## Settings API
 
-Default address `http://127.0.0.1:8947` (`http_bind`; a change applies after restart).
+The page uses this JSON API; scripts can too.
 
 ```sh
 curl localhost:8947/api/status        # receiving, counters, link states, current fix
 curl localhost:8947/api/nmea          # last 50 raw lines
 curl localhost:8947/api/serial-ports  # ports the system reports
-curl localhost:8947/api/config        # current settings
+curl localhost:8947/api/session       # password set? allowed to change settings?
+curl localhost:8947/api/config        # current settings (needs login with a password)
 curl -X PUT -H 'content-type: application/json' \
      -d @config.json localhost:8947/api/config   # save and restart the pipeline
 ```
 
-`PUT` takes the whole config; unknown or missing fields are rejected with 422.
-Browsers may only `GET` (CORS), so a web page cannot change settings.
+With a password, log in first and keep the cookie:
+`curl -c jar -H 'content-type: application/json' -d '{"password":"..."}' localhost:8947/api/login`,
+then pass `-b jar` to the calls above. `PUT /api/password` with `{"password":"..."}`
+sets or changes it; `DELETE /api/password` removes it.
+
+`PUT /api/config` takes the whole config; unknown or missing fields are rejected with 422.
+Other web pages may only `GET` the status (CORS), so they cannot change settings.
 
 Example config:
 
@@ -61,7 +84,8 @@ Example config:
 
 The config file is created on first start:
 Linux `~/.config/maptorium-gps-gate/config.json`,
-Windows `%APPDATA%\maptorium-gps-gate\config.json`.
+Windows `%APPDATA%\maptorium-gps-gate\config.json`. The admin
+password hash, if one is set, is in `config.auth.json` beside it.
 
 ## Install
 

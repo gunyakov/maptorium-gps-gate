@@ -1,14 +1,14 @@
 //! Win32 notification-area icon. Needs a message pump on the thread that created it,
 //! so it runs on the main thread while tokio works on its own threads.
 
-use super::{ICON_SIZE, Summary, dot_rgba};
+use super::{ICON_SIZE, Summary, dot_rgba, open_settings};
 use crate::hub::Snapshot;
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
@@ -21,11 +21,17 @@ struct Widgets {
     tray: TrayIcon,
     headline: MenuItem,
     detail: MenuItem,
+    settings: MenuItem,
     quit: MenuItem,
 }
 
 /// Blocks until shutdown. Without a tray the gate keeps running headless.
-pub fn run(runtime: &Runtime, snapshots: watch::Receiver<Snapshot>, shutdown: CancellationToken) {
+pub fn run(
+    runtime: &Runtime,
+    snapshots: watch::Receiver<Snapshot>,
+    settings_url: String,
+    shutdown: CancellationToken,
+) {
     let widgets = match build() {
         Ok(widgets) => widgets,
         Err(e) => {
@@ -36,10 +42,17 @@ pub fn run(runtime: &Runtime, snapshots: watch::Receiver<Snapshot>, shutdown: Ca
     let mut shown: Option<Summary> = None;
     while !shutdown.is_cancelled() {
         pump_messages();
-        if let Ok(event) = MenuEvent::receiver().try_recv()
-            && event.id == *widgets.quit.id()
-        {
-            shutdown.cancel();
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if event.id == *widgets.quit.id() {
+                shutdown.cancel();
+            } else if event.id == *widgets.settings.id() {
+                open_settings(&settings_url);
+            }
+        }
+        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            if matches!(event, TrayIconEvent::DoubleClick { .. }) {
+                open_settings(&settings_url);
+            }
         }
         let summary = Summary::of(&snapshots.borrow().status);
         if shown.as_ref() != Some(&summary) {
@@ -53,9 +66,11 @@ pub fn run(runtime: &Runtime, snapshots: watch::Receiver<Snapshot>, shutdown: Ca
 fn build() -> Result<Widgets, String> {
     let headline = MenuItem::new("", false, None);
     let detail = MenuItem::new("", false, None);
+    let settings = MenuItem::new("Open settings", true, None);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&headline, &detail, &PredefinedMenuItem::separator(), &quit])
+    let separator = PredefinedMenuItem::separator();
+    menu.append_items(&[&headline, &detail, &separator, &settings, &quit])
         .map_err(|e| e.to_string())?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -66,6 +81,7 @@ fn build() -> Result<Widgets, String> {
         tray,
         headline,
         detail,
+        settings,
         quit,
     })
 }
