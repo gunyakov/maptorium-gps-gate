@@ -23,7 +23,7 @@ impl ksni::Tray for GateTray {
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let mut data = dot_rgba(self.summary.receiving);
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel.rotate_right(1); // RGBA -> ARGB
         }
         vec![ksni::Icon {
