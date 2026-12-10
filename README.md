@@ -32,8 +32,13 @@ A lost source is retried every 3 s. Only lines with a valid checksum are passed 
 
 Open `http://127.0.0.1:8947/` in a browser, or click the tray icon (Linux: left click,
 Windows: double click; or "Open settings" in its menu). The page shows the live status,
-fix and incoming NMEA, and edits the input, the outputs and the gate's own settings.
-It follows the browser language (English or Russian).
+fix and incoming NMEA, and edits the input, the outputs and the gate's own settings,
+one tab each. It follows the browser language (English or Russian).
+
+**Autostart.** Tab "General" has "Start the gate when I log in". On Linux it writes
+`~/.config/autostart/maptorium-gps-gate.desktop`; on Windows the value "Maptorium GPS Gate"
+under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, the same one the installer's
+"Start with Windows" sets and its uninstaller removes.
 
 **Admin password.** Without one, anyone who opens the page can change the settings. That
 is fine while the page listens on `127.0.0.1` (this computer only). Before setting
@@ -54,6 +59,7 @@ curl localhost:8947/api/status        # receiving, counters, link states, curren
 curl localhost:8947/api/nmea          # last 50 raw lines
 curl localhost:8947/api/serial-ports  # ports the system reports
 curl localhost:8947/api/session       # password set? allowed to change settings?
+curl localhost:8947/api/autostart     # {supported, enabled}; PUT {"enabled":true} (needs login)
 curl localhost:8947/api/config        # current settings (needs login with a password)
 curl -X PUT -H 'content-type: application/json' \
      -d @config.json localhost:8947/api/config   # save and restart the pipeline
@@ -104,7 +110,6 @@ maptorium-gps-gate [--config FILE] [--no-tray]
 
 - Linux tray uses StatusNotifierItem over D-Bus (KDE, XFCE systray, GNOME with the
   AppIndicator extension); no GTK needed. Without a tray host the gate runs headless.
-  Autostart: `cp /usr/share/applications/maptorium-gps-gate.desktop ~/.config/autostart/`.
 - Serial ports on Linux need the `dialout` group: `sudo usermod -aG dialout $USER`.
 - Windows release builds have no console window; quit from the tray menu. The first
   start may ask the firewall to allow the TCP output for other machines.

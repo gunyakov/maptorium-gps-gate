@@ -4,6 +4,7 @@
 //! Maptorium GPS Gate: reads NMEA from one source and shares it with many clients.
 
 mod auth;
+mod autostart;
 mod config;
 mod engine;
 mod http;
@@ -16,6 +17,7 @@ mod serial;
 mod tray;
 
 use crate::auth::Auth;
+use crate::autostart::Autostart;
 use crate::config::Config;
 use crate::engine::Engine;
 use crate::hub::Snapshot;
@@ -119,6 +121,7 @@ async fn run_gate(
         config: config_rx,
         commands: commands_tx,
         auth,
+        autostart: Autostart::for_this_user().map(Arc::new),
     };
     let engine = Engine {
         path: config_path,

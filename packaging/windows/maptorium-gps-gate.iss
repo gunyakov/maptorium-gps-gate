@@ -49,7 +49,10 @@ Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Icons]
 Name: "{autoprograms}\Maptorium GPS Gate"; Filename: "{app}\{#Exe}"
 Name: "{autodesktop}\Maptorium GPS Gate"; Filename: "{app}\{#Exe}"; Tasks: desktopicon
-Name: "{autostartup}\Maptorium GPS Gate"; Filename: "{app}\{#Exe}"; Tasks: autostart
+
+[Registry]
+; The same value the gate's settings page turns on and off (src/autostart.rs).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Maptorium GPS Gate"; ValueData: """{app}\{#Exe}"""; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,Maptorium GPS Gate}"; Flags: nowait postinstall skipifsilent
@@ -57,3 +60,5 @@ Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,Maptorium GPS Gate}"; 
 [UninstallRun]
 ; The tray process holds the exe open; stop it so the folder can go.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#Exe}"; Flags: runhidden; RunOnceId: "StopGate"
+; Autostart may have been turned on from the settings page, not by this installer.
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v ""Maptorium GPS Gate"" /f"; Flags: runhidden; RunOnceId: "DropAutostart"

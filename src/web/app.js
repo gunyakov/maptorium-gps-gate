@@ -37,7 +37,7 @@ const STRINGS = {
     general: "General", general_lead: "The gate itself.",
     unsaved: "Unsaved changes", saved: "Saved and applied.", save: "Save and apply", revert: "Revert",
     restart_note: "Saved. The new settings page address applies after the gate restarts.",
-    fix_fields: "Fix the highlighted fields first.",
+    fix_fields: "Fix the highlighted fields first (see the tabs marked with a dot).",
     security: "Admin password",
     no_password: "No password is set: anyone who opens this page can change the settings.",
     password_set: "A password is set: changing settings needs a login.",
@@ -48,6 +48,12 @@ const STRINGS = {
     password_saved: "Password saved.", password_removed: "Password removed.",
     login: "Log in", login_lead: "Enter the admin password to change the settings.",
     password: "Password", wrong_password: "Wrong password.",
+    "tab.status": "Status", "tab.input": "Input", "tab.outputs": "Outputs", "tab.general": "General",
+    "tab.security": "Password",
+    autostart: "Autostart", autostart_lead: "Applies at once; no need to save.",
+    autostart_box: "Start the gate when I log in to this computer",
+    autostart_on: "The gate will start when you log in.", autostart_off: "Autostart is off.",
+    autostart_unsupported: "This system has no autostart the gate can set.",
   },
   ru: {
     receiving: "NMEA поступает", no_data: "Нет данных NMEA", offline: "Гейт недоступен",
@@ -82,7 +88,7 @@ const STRINGS = {
     general: "Общие", general_lead: "Настройки самого гейта.",
     unsaved: "Есть несохранённые изменения", saved: "Сохранено и применено.", save: "Сохранить и применить", revert: "Отменить",
     restart_note: "Сохранено. Новый адрес страницы настроек заработает после перезапуска гейта.",
-    fix_fields: "Сначала исправьте выделенные поля.",
+    fix_fields: "Сначала исправьте выделенные поля (вкладки с точкой).",
     security: "Пароль администратора",
     no_password: "Пароль не задан: любой, кто откроет эту страницу, может менять настройки.",
     password_set: "Пароль задан: для изменения настроек нужен вход.",
@@ -93,6 +99,12 @@ const STRINGS = {
     password_saved: "Пароль сохранён.", password_removed: "Пароль убран.",
     login: "Войти", login_lead: "Введите пароль администратора, чтобы менять настройки.",
     password: "Пароль", wrong_password: "Неверный пароль.",
+    "tab.status": "Состояние", "tab.input": "Источник", "tab.outputs": "Выходы", "tab.general": "Общие",
+    "tab.security": "Пароль",
+    autostart: "Автозапуск", autostart_lead: "Применяется сразу, сохранять не нужно.",
+    autostart_box: "Запускать гейт при входе в систему",
+    autostart_on: "Гейт будет запускаться при входе в систему.", autostart_off: "Автозапуск выключен.",
+    autostart_unsupported: "На этой системе гейт не может настроить автозапуск.",
   },
 };
 const LANG = /^(ru|uk|be)\b/i.test(navigator.language || "") ? "ru" : "en";
@@ -139,7 +151,6 @@ async function call(method, url, body) {
 // ---- Config shape: mirrors InputConfig / OutputConfig in src/config.rs ----
 
 const BAUD_RATES = [4800, 9600, 19200, 38400, 57600, 115200];
-const IS_WINDOWS = /Windows/i.test(navigator.userAgent);
 
 const INPUTS = {
   serial: { make: () => ({ type: "serial", port: null, baud_rate: null }),
@@ -178,7 +189,19 @@ const state = {
   draft: null,     // config being edited
   ports: [],
   saveMessage: null,
+  tab: "status",
+  status: null,    // last /api/status, or null while the gate is unreachable
+  lines: [],
+  autostart: null, // { supported, enabled }
 };
+
+/** Checks every tab's fields, not only the one on screen. */
+function draftValid(config) {
+  const ok = (object, fields) => fields.every(([key, kind]) => !VALID[kind] || VALID[kind](object[key]));
+  return ok(config.input, INPUTS[config.input.type].fields)
+    && config.outputs.every((output) => ok(output, OUTPUTS[output.type].fields))
+    && VALID.addr(config.http_bind) && VALID.positive(config.no_data_timeout_secs);
+}
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const dirty = () => JSON.stringify(state.draft) !== JSON.stringify(state.saved);
@@ -216,13 +239,16 @@ function utcOf(fix) {
   return date + time;
 }
 
-function renderStatus(status, lines) {
+function updatePill() {
+  const status = state.status;
   const pill = document.getElementById("state");
   pill.className = "state " + (status ? (status.receiving ? "on" : "off") : "");
   pill.textContent = status ? t(status.receiving ? "receiving" : "no_data") : t("offline");
-  const root = document.getElementById("status");
-  if (!status) return;
+}
 
+function statusPanel(previousLog) {
+  const status = state.status;
+  if (!status) return [h("div", { class: "card" }, h("p", { class: "note" }, t("offline")))];
   const fix = status.fix;
   const position = fix.valid && fix.latitude != null
     ? `${fix.latitude.toFixed(6)}, ${fix.longitude.toFixed(6)}` : t("no_fix");
@@ -235,12 +261,16 @@ function renderStatus(status, lines) {
     ["course", fmt(fix.course, 1, "°")], ["satellites", fix.satellites ?? "—"],
     ["hdop", fmt(fix.hdop, 1)], ["altitude", fmt(fix.altitude, 1, t("m"))], ["utc", utcOf(fix)],
   ];
-
-  const log = root.querySelector(".log");
-  const atBottom = !log || log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
-  const newLog = h("pre", { class: "log" },
+  const lines = state.lines;
+  const log = h("pre", { class: "log" },
     lines.length ? lines.map((line) => h("span", { class: checksumOk(line) ? null : "bad" }, line + "\n"))
       : t("nmea_empty"));
+  // Stay at the bottom unless the reader scrolled up.
+  const follow = !previousLog
+    || previousLog.scrollTop + previousLog.clientHeight >= previousLog.scrollHeight - 4;
+  requestAnimationFrame(() => {
+    log.scrollTop = follow ? log.scrollHeight : previousLog.scrollTop;
+  });
 
   const rows = status.outputs.map((o, i) => h("tr", {},
     h("td", {}, i + 1), h("td", {}, t("out." + o.config.type)),
@@ -248,24 +278,24 @@ function renderStatus(status, lines) {
     h("td", { class: o.link.state === "down" ? "error" : null }, linkView(o.link)),
     h("td", {}, o.config.type === "tcp_server" ? o.clients : "—")));
 
-  root.replaceChildren(
+  return [h("div", { class: "grid" },
     h("div", { class: "card" }, h("h2", {}, t("status")), h("p", { class: "lead" }, t("status_lead")),
       h("dl", { class: "facts" }, facts.map(([k, v]) => [h("dt", {}, t(k)), h("dd", {}, v)]))),
-    h("div", { class: "card" }, h("h2", {}, t("nmea")), h("p", { class: "lead" }, t("nmea_lead")), newLog),
+    h("div", { class: "card" }, h("h2", {}, t("nmea")), h("p", { class: "lead" }, t("nmea_lead")), log),
     h("div", { class: "card wide" }, h("h2", {}, t("outputs_state")), h("p", { class: "lead" }, t("outputs_lead")),
       rows.length ? h("table", {}, h("thead", {}, h("tr", {}, ["#", t("th_type"), t("th_where"), t("th_state"),
-        t("th_clients")].map((x) => h("th", {}, x)))), h("tbody", {}, rows)) : h("p", {}, t("no_outputs"))));
-  if (atBottom) newLog.scrollTop = newLog.scrollHeight;
-  else newLog.scrollTop = log.scrollTop;
+        t("th_clients")].map((x) => h("th", {}, x)))), h("tbody", {}, rows)) : h("p", {}, t("no_outputs"))))];
 }
 
 async function pollStatus() {
   try {
-    const [status, lines] = await Promise.all([call("GET", "/api/status"), call("GET", "/api/nmea")]);
-    renderStatus(status, lines);
+    [state.status, state.lines] = await Promise.all([call("GET", "/api/status"), call("GET", "/api/nmea")]);
   } catch {
-    renderStatus(null, []);
+    state.status = null;
   }
+  updatePill();
+  // Only the status tab redraws every second; forms on other tabs keep their focus.
+  if (state.tab === "status") renderPanel();
 }
 
 // ---- Field editors: each writes straight into the draft object ----
@@ -312,7 +342,7 @@ function inputCard() {
     h("div", { class: "fields" },
       h("label", { class: "field" }, t("th_type"), typeSelect(INPUTS, "in.", input.type, (type) => {
         state.draft.input = INPUTS[type].make();
-        renderSettings();
+        renderPanel();
       })),
       fields),
     input.type === "serial"
@@ -325,19 +355,19 @@ function outputsCard() {
     h("div", { class: "output-head" },
       typeSelect(OUTPUTS, "out.", output.type, (type) => {
         outputs[index] = OUTPUTS[type].make();
-        renderSettings();
+        renderPanel();
       }),
       h("span", { class: "spacer" }),
       h("button", { type: "button", class: "danger", onclick: () => {
         outputs.splice(index, 1);
-        renderSettings();
+        renderPanel();
       } }, t("remove"))),
     h("div", { class: "fields" }, OUTPUTS[output.type].fields.map(([key, kind, hint]) => field(output, key, kind, hint)))));
   return h("div", { class: "card" }, h("h2", {}, t("outputs")), h("p", { class: "lead" }, t("outputs_edit_lead")),
     items,
     h("button", { type: "button", onclick: () => {
       outputs.push(OUTPUTS.tcp_server.make());
-      renderSettings();
+      renderPanel();
     } }, t("add_output")));
 }
 
@@ -348,6 +378,31 @@ function generalCard() {
       field(state.draft, "no_data_timeout_secs", "positive", "h.timeout")));
 }
 
+function autostartCard() {
+  const info = state.autostart;
+  const message = h("span", { class: "msg" });
+  if (!info?.supported) {
+    return h("div", { class: "card" }, h("h2", {}, t("autostart")), h("p", { class: "note" }, t("autostart_unsupported")));
+  }
+  const box = h("input", { type: "checkbox", checked: info.enabled, onchange: async () => {
+    box.disabled = true;
+    try {
+      state.autostart = await call("PUT", "/api/autostart", { enabled: box.checked });
+      message.className = "msg ok";
+      message.textContent = t(state.autostart.enabled ? "autostart_on" : "autostart_off");
+    } catch (error) {
+      if (error.status === 401) return start();
+      box.checked = !box.checked;
+      message.className = "msg error";
+      message.textContent = error.message;
+    }
+    box.disabled = false;
+  } });
+  return h("div", { class: "card" }, h("h2", {}, t("autostart")), h("p", { class: "lead" }, t("autostart_lead")),
+    h("label", { class: "check" }, box, t("autostart_box")),
+    h("div", { class: "row" }, message));
+}
+
 function saveBar() {
   return h("div", { class: "savebar", id: "savebar" },
     h("span", { class: "msg", id: "save-msg" }),
@@ -355,14 +410,14 @@ function saveBar() {
     h("button", { type: "button", id: "revert", onclick: () => {
       state.draft = clone(state.saved);
       state.saveMessage = null;
-      renderSettings();
+      renderPanel();
     } }, t("revert")),
     h("button", { type: "button", class: "primary", id: "save", onclick: save }, t("save")));
 }
 
 function updateSaveBar() {
   const bar = document.getElementById("savebar");
-  if (!bar) return;
+  if (!bar) return renderTabs();
   const changed = dirty();
   const message = document.getElementById("save-msg");
   if (changed) {
@@ -378,12 +433,14 @@ function updateSaveBar() {
     message.className = "msg error";
     message.textContent = state.saveMessage.text;
   }
+  bar.hidden = !changed && !state.saveMessage;
   document.getElementById("save").disabled = !changed;
   document.getElementById("revert").disabled = !changed;
+  renderTabs();
 }
 
 async function save() {
-  if (document.querySelector("#settings input.invalid")) {
+  if (!draftValid(state.draft)) {
     state.saveMessage = { kind: "error", text: t("fix_fields") };
     return updateSaveBar();
   }
@@ -463,17 +520,55 @@ function loginCard() {
       h("div", { class: "row" }, button, message)));
 }
 
-function renderSettings() {
-  const root = document.getElementById("settings");
+const TABS = [
+  { id: "status", label: "tab.status" },
+  { id: "input", label: "tab.input", admin: true, part: (c) => c.input },
+  { id: "outputs", label: "tab.outputs", admin: true, part: (c) => c.outputs },
+  { id: "general", label: "tab.general", admin: true,
+    part: (c) => [c.http_bind, c.no_data_timeout_secs] },
+  { id: "security", label: "tab.security", admin: true },
+];
+
+function tabDirty(tab) {
+  if (!tab.part || !state.draft || !state.saved) return false;
+  return JSON.stringify(tab.part(state.draft)) !== JSON.stringify(tab.part(state.saved));
+}
+
+function renderTabs() {
+  document.getElementById("tabs").replaceChildren(...TABS.map((tab) =>
+    h("a", { href: "#" + tab.id, role: "tab", class: "tab" + (tab.id === state.tab ? " active" : ""),
+      "aria-selected": tab.id === state.tab ? "true" : "false" },
+      t(tab.label), tabDirty(tab) ? h("span", { class: "changed", title: t("unsaved") }) : null)));
+}
+
+function renderPanel() {
+  renderTabs();
   document.getElementById("logout").hidden = !state.session?.logged_in;
-  if (!state.session.admin) {
-    root.replaceChildren(loginCard());
-    root.querySelector("input").focus();
-    return;
+  const panel = document.getElementById("panel");
+  const tab = TABS.find((x) => x.id === state.tab);
+  if (tab.id === "status") return panel.replaceChildren(...statusPanel(panel.querySelector(".log")));
+  if (!state.session) return panel.replaceChildren();
+  if (tab.admin && !state.session.admin) {
+    panel.replaceChildren(loginCard());
+    return panel.querySelector("input").focus();
   }
-  const datalist = h("datalist", { id: "serial-ports" }, state.ports.map((p) => h("option", { value: p.name })));
-  root.replaceChildren(datalist, inputCard(), outputsCard(), generalCard(), saveBar(), securityCard());
-  updateSaveBar();
+  const saving = tab.part ? [saveBar()] : [];
+  const body = {
+    input: () => [inputCard()],
+    outputs: () => [h("datalist", { id: "serial-ports" }, state.ports.map((p) => h("option", { value: p.name }))),
+      outputsCard()],
+    general: () => [generalCard(), autostartCard()],
+    security: () => [securityCard()],
+  }[tab.id]();
+  panel.replaceChildren(...body, ...saving);
+  if (saving.length) updateSaveBar();
+}
+
+function showTab() {
+  const wanted = location.hash.slice(1);
+  state.tab = TABS.some((x) => x.id === wanted) ? wanted : "status";
+  state.saveMessage = null;
+  renderPanel();
 }
 
 async function refreshPorts() {
@@ -482,18 +577,20 @@ async function refreshPorts() {
   } catch {
     state.ports = [];
   }
-  if (state.draft) renderSettings();
+  if (state.draft && state.tab !== "status") renderPanel();
 }
 
 /** Loads the session, and the config when allowed; `note` shows under the password form. */
 async function start(note) {
   state.session = await call("GET", "/api/session");
   if (state.session.admin) {
-    const [config] = await Promise.all([call("GET", "/api/config"), refreshPorts()]);
+    const [config, autostart] = await Promise.all([
+      call("GET", "/api/config"), call("GET", "/api/autostart"), refreshPorts()]);
     state.saved = config;
+    state.autostart = autostart;
     if (!state.draft || !dirty()) state.draft = clone(config);
   }
-  renderSettings();
+  renderPanel();
   if (note) {
     const message = document.querySelector("#security .msg");
     if (message) {
@@ -510,6 +607,8 @@ document.getElementById("logout").addEventListener("click", async () => {
   await start();
 });
 
+window.addEventListener("hashchange", showTab);
+showTab();
 pollStatus();
 setInterval(pollStatus, 1000);
-start().catch(() => renderStatus(null, []));
+start().catch(() => renderPanel());

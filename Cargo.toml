@@ -1,6 +1,6 @@
 [package]
 name = "maptorium-gps-gate"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "NMEA splitter for Maptorium: one GPS source, many outputs, tray status, HTTP settings"
 license = "MIT OR Apache-2.0"
@@ -29,7 +29,7 @@ nix = { version = "0.32.0", features = ["term", "fs", "poll"] }
 
 [target."cfg(windows)".dependencies]
 tray-icon = "0.28.0"
-windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Registry"] }
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"

@@ -2,6 +2,7 @@
 //! address; the config and the password need a login once a password is set.
 
 use crate::auth::{self, Auth};
+use crate::autostart::{self, Autostart, AutostartState};
 use crate::config::Config;
 use crate::engine::SetConfig;
 use crate::hub::{Snapshot, Status};
@@ -26,6 +27,8 @@ pub struct Api {
     pub config: watch::Receiver<Config>,
     pub commands: mpsc::Sender<SetConfig>,
     pub auth: Arc<Auth>,
+    /// `None` where the system has no per-user autostart.
+    pub autostart: Option<Arc<Autostart>>,
 }
 
 const INDEX_HTML: &str = include_str!("web/index.html");
@@ -42,6 +45,7 @@ pub fn router(api: Api) -> Router {
     let admin = Router::new()
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/password", put(set_password).delete(remove_password))
+        .route("/api/autostart", get(get_autostart).put(put_autostart))
         .route_layer(middleware::from_fn_with_state(api.clone(), require_admin));
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
@@ -184,6 +188,30 @@ fn password_changed(result: Result<Option<String>, String>) -> Response {
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
 }
 
+async fn get_autostart(State(api): State<Api>) -> Json<AutostartState> {
+    Json(autostart::state(api.autostart.as_deref()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutostartChange {
+    enabled: bool,
+}
+
+async fn put_autostart(
+    State(api): State<Api>,
+    Json(change): Json<AutostartChange>,
+) -> Result<Json<AutostartState>, (StatusCode, String)> {
+    let Some(entry) = api.autostart.as_deref() else {
+        return Err((StatusCode::NOT_IMPLEMENTED, "autostart is not supported here".into()));
+    };
+    entry
+        .set(change.enabled)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    log::info!("autostart {}", if change.enabled { "on" } else { "off" });
+    Ok(Json(autostart::state(Some(entry))))
+}
+
 async fn status(State(api): State<Api>) -> Json<Status> {
     Json(api.snapshots.borrow().status.clone())
 }
@@ -244,6 +272,7 @@ mod tests {
             config: watch::channel(Config::default()).1,
             commands,
             auth: Arc::new(Auth::load(dir.join("config.auth.json")).unwrap()),
+            autostart: None,
         }
     }
 
@@ -291,6 +320,8 @@ mod tests {
         let config = serde_json::to_string(&Config::default()).unwrap();
         assert_eq!(call(&api, "PUT", "/api/config", None, &config).await.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(call(&api, "DELETE", "/api/password", None, "").await.status(), StatusCode::UNAUTHORIZED);
+        let on = r#"{"enabled":true}"#;
+        assert_eq!(call(&api, "PUT", "/api/autostart", None, on).await.status(), StatusCode::UNAUTHORIZED);
 
         let wrong = call(&api, "POST", "/api/login", None, r#"{"password":"guess"}"#).await;
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);

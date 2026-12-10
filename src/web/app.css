@@ -60,19 +60,50 @@ body {
 .state.on::before { background: var(--primary); }
 .state.off::before { background: var(--danger); }
 
+/* Tabs: ink underline for the current one; emerald stays for buttons. */
+.tabs {
+  position: sticky;
+  top: 61px;
+  z-index: 1;
+  display: flex;
+  gap: 4px;
+  padding: 0 24px;
+  overflow-x: auto;
+  background: var(--canvas);
+  border-bottom: 1px solid var(--hairline);
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 14px;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--ink-mute);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.tab:hover { color: var(--ink); }
+.tab.active { color: var(--ink); border-bottom-color: var(--ink); }
+.tab .changed { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+
 main {
   max-width: 1120px;
   margin: 0 auto;
   padding: 24px;
   display: grid;
   gap: 24px;
+  align-content: start;
 }
+
+label.check { display: flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; }
+label.check input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--primary-deep); }
 
 .grid { display: grid; gap: 24px; grid-template-columns: 1fr 1fr; }
 @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
 .wide { grid-column: 1 / -1; }
-
-#settings { display: grid; gap: 24px; }
 
 .card {
   background: var(--canvas);
@@ -127,7 +158,7 @@ td.error { color: var(--danger); }
 label.field { display: grid; gap: 6px; font-size: 13px; color: var(--ink-mute); }
 label.field small { color: var(--ink-mute-2); font-size: 12px; }
 
-input, select {
+input:not([type=checkbox]), select {
   width: 100%;
   min-height: 36px;
   padding: 8px 12px;
@@ -184,6 +215,7 @@ button.danger { color: var(--danger); }
   color: #fff;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
 }
+.savebar[hidden] { display: none; }
 .savebar .spacer { flex: 1; }
 .savebar button:not(.primary) { background: transparent; color: #fff; border-color: #444; }
 
