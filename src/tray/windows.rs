@@ -36,10 +36,10 @@ pub fn run(runtime: &Runtime, snapshots: watch::Receiver<Snapshot>, shutdown: Ca
     let mut shown: Option<Summary> = None;
     while !shutdown.is_cancelled() {
         pump_messages();
-        if let Ok(event) = MenuEvent::receiver().try_recv() {
-            if event.id == *widgets.quit.id() {
-                shutdown.cancel();
-            }
+        if let Ok(event) = MenuEvent::receiver().try_recv()
+            && event.id == *widgets.quit.id()
+        {
+            shutdown.cancel();
         }
         let summary = Summary::of(&snapshots.borrow().status);
         if shown.as_ref() != Some(&summary) {
