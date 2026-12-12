@@ -23,10 +23,26 @@ A lost source is retried every 3 s. Only lines with a valid checksum are passed 
 | `type`           | Fields               | Notes |
 |------------------|----------------------|-------|
 | `tcp_server`     | `bind`               | every client gets the stream; Maptorium connects here (default `0.0.0.0:2947`) |
+| `gpsd`           | `bind`               | speaks the gpsd JSON protocol, see below |
 | `udp`            | `target`             | one datagram per sentence; broadcast addresses work |
 | `serial`         | `port`, `baud_rate`  | a real port, or on Windows one end of a [com0com](https://com0com.sourceforge.net/) pair, which gives a virtual COM port to apps on the other end |
 | `virtual_serial` | `link`               | Linux: a pseudo-terminal behind a symlink, e.g. `/tmp/ttyGPS0`; open it like any serial port |
 | `file`           | `path`               | appends every sentence to a log |
+
+## gpsd server
+
+Programs that talk to gpsd (OpenCPN, Navit, foxtrotgps, cgps, gpspipe, chrony,
+Python `gps`) connect to a `gpsd` output as if it were gpsd, so gpsd itself is not
+needed. Supported: `VERSION` greeting, `?WATCH` with `json` (TPV and SKY objects),
+`nmea` or `raw` (the sentences as received), `?POLL`, `?VERSION`, `?DEVICES`, `?DEVICE`.
+TPV carries time, position, course, speed (m/s) and altitude above sea level (mode 3
+when GGA gives altitude); SKY carries satellites used and HDOP only, without a
+per-satellite list.
+
+Clients look for gpsd on port 2947 by default, the same port the default `tcp_server`
+output uses for Maptorium. Maptorium reads raw NMEA, not the gpsd protocol, so to run
+both, move one of them, e.g. `tcp_server` to `0.0.0.0:10110` (and Maptorium with it),
+`gpsd` to `127.0.0.1:2947`. A running system gpsd also holds 2947.
 
 ## Settings page
 

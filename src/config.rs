@@ -42,6 +42,8 @@ pub enum InputConfig {
 pub enum OutputConfig {
     /// Every connected client gets the stream (Maptorium, OpenCPN, ...).
     TcpServer { bind: SocketAddr },
+    /// gpsd JSON protocol for gpsd clients (OpenCPN, Navit, cgps, chrony).
+    Gpsd { bind: SocketAddr },
     /// Sends each sentence as a datagram; a broadcast address works.
     Udp { target: SocketAddr },
     /// A real port, or one end of a com0com pair on Windows.

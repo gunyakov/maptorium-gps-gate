@@ -2,6 +2,7 @@
 
 use crate::config::OutputConfig;
 use crate::hub::{LinkState, Reporter};
+use crate::nmea::Fix;
 use crate::serial;
 use bytes::Bytes;
 use std::net::SocketAddr;
@@ -10,8 +11,10 @@ use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+mod gpsd;
 #[cfg(unix)]
 mod virtual_serial;
 
@@ -50,6 +53,7 @@ pub async fn run(index: usize, config: OutputConfig, feed: Feed, report: Reporte
 async fn session(config: &OutputConfig, feed: &Feed, slot: &Slot) -> String {
     let result = match config {
         OutputConfig::TcpServer { bind } => tcp_server(*bind, feed, slot).await,
+        OutputConfig::Gpsd { bind } => gpsd_server(*bind, feed, slot).await,
         OutputConfig::Udp { target } => udp(*target, feed, slot).await,
         OutputConfig::Serial { port, baud_rate } => {
             let stream = serial::open(port, *baud_rate);
@@ -64,18 +68,32 @@ async fn session(config: &OutputConfig, feed: &Feed, slot: &Slot) -> String {
     result.err().unwrap_or_else(|| "stopped".into())
 }
 
-/// Next sentence, terminated for the wire. Skips what a slow sink missed.
-async fn next_line(rx: &mut broadcast::Receiver<Bytes>) -> Bytes {
+/// Next sentence as received. Skips what a slow sink missed.
+async fn next_sentence(rx: &mut broadcast::Receiver<Bytes>) -> Bytes {
     loop {
         match rx.recv().await {
-            Ok(line) => return [&line[..], b"\r\n"].concat().into(),
+            Ok(line) => return line,
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => std::future::pending().await,
         }
     }
 }
 
+/// Next sentence, terminated for the wire.
+async fn next_line(rx: &mut broadcast::Receiver<Bytes>) -> Bytes {
+    [&next_sentence(rx).await[..], b"\r\n"].concat().into()
+}
+
 async fn tcp_server(bind: SocketAddr, feed: &Feed, slot: &Slot) -> Result<(), String> {
+    accept_loop(bind, slot, |socket| serve_client(socket, feed.subscribe())).await
+}
+
+/// Accepts clients forever, each served by its own task; reports the count.
+async fn accept_loop<F, C>(bind: SocketAddr, slot: &Slot, mut serve: F) -> Result<(), String>
+where
+    F: FnMut(TcpStream) -> C,
+    C: Future<Output = ()> + Send + 'static,
+{
     let listener = TcpListener::bind(bind)
         .await
         .map_err(|e| format!("{bind}: {e}"))?;
@@ -87,7 +105,8 @@ async fn tcp_server(bind: SocketAddr, feed: &Feed, slot: &Slot) -> Result<(), St
             accepted = listener.accept() => {
                 let (socket, peer) = accepted.map_err(|e| e.to_string())?;
                 log::info!("output {}: client {peer} connected", slot.index);
-                clients.spawn(serve_client(socket, feed.subscribe()));
+                let _ = socket.set_nodelay(true);
+                clients.spawn(serve(socket));
             }
             Some(_) = clients.join_next() => {}
         }
@@ -95,8 +114,30 @@ async fn tcp_server(bind: SocketAddr, feed: &Feed, slot: &Slot) -> Result<(), St
     }
 }
 
+/// One task keeps the fix (the only writer); every client reads it.
+async fn gpsd_server(bind: SocketAddr, feed: &Feed, slot: &Slot) -> Result<(), String> {
+    let (fix_tx, fix_rx) = watch::channel(Fix::default());
+    let mut sentences = feed.subscribe();
+    let track = async move {
+        loop {
+            let sentence = next_sentence(&mut sentences).await;
+            fix_tx.send_if_modified(|fix| {
+                let before = fix.clone();
+                fix.apply(&sentence);
+                *fix != before
+            });
+        }
+    };
+    let serve = accept_loop(bind, slot, |socket| {
+        gpsd::session(socket, feed.subscribe(), fix_rx.clone())
+    });
+    tokio::select! {
+        result = serve => result,
+        () = track => Err("gpsd fix tracker stopped".into()),
+    }
+}
+
 async fn serve_client(mut socket: TcpStream, mut rx: broadcast::Receiver<Bytes>) {
-    let _ = socket.set_nodelay(true);
     while socket.write_all(&next_line(&mut rx).await).await.is_ok() {}
 }
 
@@ -167,7 +208,7 @@ async fn virtual_serial(_link: &Path, _feed: &Feed, _slot: &Slot) -> Result<(), 
 mod tests {
     use super::*;
     use crate::hub;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
     /// Waits until the slot reports Up and returns its detail.
     async fn wait_up(events: &mut tokio::sync::mpsc::UnboundedReceiver<hub::Event>) -> String {
@@ -208,6 +249,52 @@ mod tests {
             client.read_exact(&mut buf).await.unwrap();
             assert_eq!(&buf, b"$A*41\r\n");
         }
+        task.abort();
+    }
+
+    /// Connects, sends `watch` after the greeting, returns the reply classes.
+    async fn gpsd_client(bind: SocketAddr, watch: &str) -> tokio::io::BufReader<TcpStream> {
+        let mut client = tokio::io::BufReader::new(TcpStream::connect(bind).await.unwrap());
+        let mut classes = Vec::new();
+        for _ in 0..3 {
+            if classes.len() == 1 {
+                client.get_mut().write_all(watch.as_bytes()).await.unwrap();
+            }
+            let mut line = String::new();
+            client.read_line(&mut line).await.unwrap();
+            let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+            classes.push(reply["class"].as_str().unwrap().to_string());
+        }
+        assert_eq!(classes, ["VERSION", "DEVICES", "WATCH"]);
+        client
+    }
+
+    #[tokio::test]
+    async fn gpsd_streams_tpv_to_json_watchers_and_sentences_to_nmea_watchers() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = probe.local_addr().unwrap();
+        drop(probe);
+        let (feed, _) = broadcast::channel(16);
+        let (report, mut events) = hub::reporter();
+        let task = tokio::spawn(run(0, OutputConfig::Gpsd { bind }, feed.clone(), report));
+        wait_up(&mut events).await;
+
+        let mut json = gpsd_client(bind, "?WATCH={\"enable\":true,\"json\":true};").await;
+        let mut nmea = gpsd_client(bind, "?WATCH={\"enable\":true,\"nmea\":true};\n").await;
+        let rmc = "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,091226,003.1,W*6B";
+        feed.send(Bytes::from(rmc)).unwrap();
+
+        let mut line = String::new();
+        json.read_line(&mut line).await.unwrap();
+        let tpv: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            (tpv["class"].as_str(), tpv["mode"].as_u64()),
+            (Some("TPV"), Some(2))
+        );
+        assert_eq!(tpv["lat"], 48.1173);
+        line.clear();
+        nmea.read_line(&mut line).await.unwrap();
+        assert_eq!(line, format!("{rmc}\r\n"));
         task.abort();
     }
 

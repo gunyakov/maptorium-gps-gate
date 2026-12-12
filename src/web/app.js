@@ -21,6 +21,7 @@ const STRINGS = {
     "in.file": "Replay an NMEA log",
     "out.tcp_server": "TCP server (Maptorium)", "out.udp": "UDP", "out.serial": "Serial port",
     "out.virtual_serial": "Virtual serial port (Linux)", "out.file": "Log file",
+    "out.gpsd": "gpsd server (OpenCPN, Navit, cgps…)",
     input_lead: "Where NMEA comes from. One source at a time.",
     outputs_edit_lead: "Where NMEA goes. Maptorium connects to the TCP server.",
     add_output: "Add output", remove: "Remove",
@@ -31,6 +32,7 @@ const STRINGS = {
     "h.addr": "address:port, e.g. 0.0.0.0:2947",
     "h.udp_target": "255.255.255.255 sends to the whole network",
     "h.virtual_serial": "Programs open this path as a serial port",
+    "h.gpsd": "gpsd clients look on 127.0.0.1:2947; that port must be free of a TCP server output and of a system gpsd",
     "h.windows_serial": "COM3, or one end of a com0com pair",
     "h.http_bind": "127.0.0.1 — this computer only; 0.0.0.0 — the whole network (set a password). Applies after the gate restarts.",
     "h.timeout": "The tray icon turns red after this long without data.",
@@ -72,6 +74,7 @@ const STRINGS = {
     "in.file": "Проигрывать NMEA-лог",
     "out.tcp_server": "TCP-сервер (Maptorium)", "out.udp": "UDP", "out.serial": "COM-порт",
     "out.virtual_serial": "Виртуальный COM-порт (Linux)", "out.file": "Лог-файл",
+    "out.gpsd": "gpsd-сервер (OpenCPN, Navit, cgps…)",
     input_lead: "Откуда брать NMEA. Источник один.",
     outputs_edit_lead: "Куда отдавать NMEA. Maptorium подключается к TCP-серверу.",
     add_output: "Добавить выход", remove: "Удалить",
@@ -82,6 +85,7 @@ const STRINGS = {
     "h.addr": "адрес:порт, например 0.0.0.0:2947",
     "h.udp_target": "255.255.255.255 — рассылка на всю сеть",
     "h.virtual_serial": "Программы открывают этот путь как COM-порт",
+    "h.gpsd": "Клиенты gpsd ищут 127.0.0.1:2947; этот порт не должен быть занят TCP-сервером или системным gpsd",
     "h.windows_serial": "COM3 или один конец пары com0com",
     "h.http_bind": "127.0.0.1 — только этот компьютер; 0.0.0.0 — вся сеть (задайте пароль). Применится после перезапуска гейта.",
     "h.timeout": "Через столько секунд без данных иконка в трее станет красной.",
@@ -163,6 +167,7 @@ const INPUTS = {
 };
 const OUTPUTS = {
   tcp_server: { make: () => ({ type: "tcp_server", bind: "0.0.0.0:2947" }), fields: [["bind", "addr"]] },
+  gpsd: { make: () => ({ type: "gpsd", bind: "127.0.0.1:2947" }), fields: [["bind", "addr", "h.gpsd"]] },
   udp: { make: () => ({ type: "udp", target: "255.255.255.255:10110" }),
     fields: [["target", "addr", "h.udp_target"]] },
   serial: { make: () => ({ type: "serial", port: "", baud_rate: 4800 }),
@@ -276,7 +281,7 @@ function statusPanel(previousLog) {
     h("td", {}, i + 1), h("td", {}, t("out." + o.config.type)),
     h("td", { class: "mono" }, whereOf(o.config)),
     h("td", { class: o.link.state === "down" ? "error" : null }, linkView(o.link)),
-    h("td", {}, o.config.type === "tcp_server" ? o.clients : "—")));
+    h("td", {}, ["tcp_server", "gpsd"].includes(o.config.type) ? o.clients : "—")));
 
   return [h("div", { class: "grid" },
     h("div", { class: "card" }, h("h2", {}, t("status")), h("p", { class: "lead" }, t("status_lead")),
