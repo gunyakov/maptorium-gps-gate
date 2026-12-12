@@ -16,7 +16,8 @@ in a built-in web page (with an optional admin password); a tray icon shows the 
 | `udp`        | `bind`                     | NMEA datagrams, e.g. `"0.0.0.0:10110"` |
 | `file`       | `path`, `interval_ms`      | replays an NMEA log in a loop (testing, demos) |
 
-A lost source is retried every 3 s. Only lines with a valid checksum are passed on.
+A lost source is retried every 3 s. Only `$` sentences with a valid checksum are passed on;
+AIS (`!AIVDM`) and other lines are dropped and counted as rejected.
 
 ## Outputs (any number)
 
