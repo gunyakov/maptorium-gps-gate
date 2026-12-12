@@ -114,18 +114,28 @@ where
     }
 }
 
-/// One task keeps the fix (the only writer); every client reads it.
+/// One task keeps the fix (the only writer) and publishes it once per
+/// navigation cycle; every client reads it and sends one TPV per publication.
+/// A client that falls behind gets the latest cycle, not a backlog.
 async fn gpsd_server(bind: SocketAddr, feed: &Feed, slot: &Slot) -> Result<(), String> {
     let (fix_tx, fix_rx) = watch::channel(Fix::default());
     let mut sentences = feed.subscribe();
     let track = async move {
+        let mut fix = Fix::default();
+        let mut cycle = gpsd::Cycle::default();
         loop {
             let sentence = next_sentence(&mut sentences).await;
-            fix_tx.send_if_modified(|fix| {
-                let before = fix.clone();
-                fix.apply(&sentence);
-                *fix != before
-            });
+            let Some((kind, time)) = gpsd::fix_sentence(&sentence) else {
+                continue;
+            };
+            let step = cycle.step(kind, time);
+            if step.before {
+                fix_tx.send_replace(fix.clone());
+            }
+            fix.apply(&sentence);
+            if step.after {
+                fix_tx.send_replace(fix.clone());
+            }
         }
     };
     let serve = accept_loop(bind, slot, |socket| {
@@ -270,7 +280,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gpsd_streams_tpv_to_json_watchers_and_sentences_to_nmea_watchers() {
+    async fn gpsd_sends_one_tpv_per_cycle_to_json_watchers_and_sentences_to_nmea_watchers() {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let bind = probe.local_addr().unwrap();
         drop(probe);
@@ -281,20 +291,54 @@ mod tests {
 
         let mut json = gpsd_client(bind, "?WATCH={\"enable\":true,\"json\":true};").await;
         let mut nmea = gpsd_client(bind, "?WATCH={\"enable\":true,\"nmea\":true};\n").await;
-        let rmc = "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,091226,003.1,W*6B";
-        feed.send(Bytes::from(rmc)).unwrap();
+        let with_checksum = |body: &str| {
+            let sum = body.bytes().fold(0u8, |acc, b| acc ^ b);
+            format!("${body}*{sum:02X}")
+        };
+        let cycles: Vec<String> = ["123519", "123520", "123521"]
+            .iter()
+            .flat_map(|time| {
+                [
+                    format!("GPRMC,{time},A,4807.038,N,01131.000,E,022.4,084.4,091226,003.1,W"),
+                    format!("GPGGA,{time},4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,"),
+                ]
+            })
+            .map(|body| with_checksum(&body))
+            .collect();
+        // Cycles a second apart in reality; a burst would be coalesced to the latest.
+        for cycle in cycles.chunks(2) {
+            for sentence in cycle {
+                feed.send(Bytes::from(sentence.clone())).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
-        let mut line = String::new();
-        json.read_line(&mut line).await.unwrap();
-        let tpv: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let mut tpv_times = Vec::new();
+        while tpv_times.len() < 3 {
+            let mut line = String::new();
+            let read = tokio::time::timeout(Duration::from_millis(300), json.read_line(&mut line));
+            if read.await.is_err() {
+                break; // nothing more within the window
+            }
+            let object: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if object["class"] == "TPV" {
+                assert_eq!(
+                    (object["mode"].as_u64(), &object["lat"]),
+                    (Some(3), &48.1173.into())
+                );
+                tpv_times.push(object["time"].as_str().unwrap().to_string());
+            }
+        }
+        // Cycle :19 completes only when :20 begins, and :20 ends a moment later,
+        // so the client gets the fresher one; from then on one TPV per cycle.
         assert_eq!(
-            (tpv["class"].as_str(), tpv["mode"].as_u64()),
-            (Some("TPV"), Some(2))
+            tpv_times,
+            ["2026-12-09T12:35:20.000Z", "2026-12-09T12:35:21.000Z"]
         );
-        assert_eq!(tpv["lat"], 48.1173);
-        line.clear();
-        nmea.read_line(&mut line).await.unwrap();
-        assert_eq!(line, format!("{rmc}\r\n"));
+        let mut line = String::new();
+        let read = tokio::time::timeout(Duration::from_secs(1), nmea.read_line(&mut line));
+        read.await.unwrap().unwrap();
+        assert_eq!(line, format!("{}\r\n", cycles[0]));
         task.abort();
     }
 

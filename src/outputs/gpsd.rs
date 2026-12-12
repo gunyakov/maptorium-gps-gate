@@ -260,6 +260,69 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), object: &Value) -> std::io
     writer.write_all(format!("{object}\r\n").as_bytes()).await
 }
 
+/// Fix-bearing sentence types; a navigation cycle is a run of them with one time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Rmc,
+    Gga,
+}
+
+/// Kind and UTC time field of an RMC or GGA sentence; `None` for other types.
+pub fn fix_sentence(line: &[u8]) -> Option<(Kind, Option<&str>)> {
+    let text = std::str::from_utf8(line).ok()?;
+    let mut fields = text.strip_prefix('$')?.split([',', '*']);
+    let kind = match fields.next()?.get(2..)? {
+        "RMC" => Kind::Rmc,
+        "GGA" => Kind::Gga,
+        _ => return None,
+    };
+    let time = fields.next().filter(|time| !time.is_empty());
+    Some((kind, time))
+}
+
+/// When a cycle is complete, so clients get one TPV per cycle. Like gpsd, it
+/// learns which sentence type ends a cycle from where the time changes.
+#[derive(Default)]
+pub struct Cycle {
+    time: Option<String>,
+    last: Option<Kind>,
+    ender: Option<Kind>,
+    /// The current cycle has not been published yet.
+    pending: bool,
+}
+
+/// `before`: publish the fix as it is, the previous cycle is complete.
+/// `after`: publish once this sentence is applied, it completes its cycle.
+#[derive(Debug, PartialEq)]
+pub struct Step {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl Cycle {
+    pub fn step(&mut self, kind: Kind, time: Option<&str>) -> Step {
+        let Some(time) = time else {
+            return Step {
+                before: false,
+                after: true,
+            };
+        };
+        let mut before = false;
+        if self.time.as_deref() != Some(time) {
+            if self.time.is_some() {
+                self.ender = self.last;
+                before = self.pending;
+            }
+            self.time = Some(time.to_string());
+            self.pending = true;
+        }
+        self.last = Some(kind);
+        let after = self.pending && self.ender == Some(kind);
+        self.pending &= !after;
+        Step { before, after }
+    }
+}
+
 /// Current UTC time in gpsd format, from the system clock.
 pub fn now() -> String {
     let since_epoch = std::time::SystemTime::now()
@@ -301,6 +364,75 @@ mod tests {
         fix.apply(b"$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,091226,003.1,W*6B");
         fix.apply(b"$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47");
         fix
+    }
+
+    /// Feeds (kind, time) pairs; returns the times of the cycles published.
+    fn published(sentences: &[(Kind, Option<&str>)]) -> Vec<String> {
+        let mut cycle = Cycle::default();
+        let mut current = "none".to_string();
+        let mut out = Vec::new();
+        for &(kind, time) in sentences {
+            let step = cycle.step(kind, time);
+            if step.before {
+                out.push(current.clone());
+            }
+            current = time.unwrap_or("none").to_string();
+            if step.after {
+                out.push(current.clone());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn one_publication_per_cycle_once_the_last_sentence_is_learned() {
+        use Kind::*;
+        let times = published(&[
+            (Rmc, Some("1")),
+            (Gga, Some("1")),
+            (Rmc, Some("2")), // cycle 1 ends; GGA is learned as its last sentence
+            (Gga, Some("2")), // cycle 2 published right here, without waiting
+            (Rmc, Some("3")),
+            (Gga, Some("3")),
+        ]);
+        assert_eq!(times, ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn rmc_only_receiver_publishes_every_sentence_after_the_first() {
+        use Kind::*;
+        let times = published(&[(Rmc, Some("1")), (Rmc, Some("2")), (Rmc, Some("3"))]);
+        assert_eq!(times, ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn a_cycle_missing_its_last_sentence_is_published_when_the_next_begins() {
+        use Kind::*;
+        let times = published(&[
+            (Rmc, Some("1")),
+            (Gga, Some("1")),
+            (Rmc, Some("2")),
+            (Rmc, Some("3")), // GGA of cycle 2 was lost
+            (Gga, Some("3")),
+        ]);
+        assert_eq!(times, ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn sentences_without_time_are_published_each() {
+        let times = published(&[(Kind::Rmc, None), (Kind::Gga, None)]);
+        assert_eq!(times, ["none", "none"]);
+    }
+
+    #[test]
+    fn fix_sentence_reads_kind_and_time_of_rmc_and_gga_only() {
+        let rmc = b"$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,091226,003.1,W*6B";
+        assert_eq!(fix_sentence(rmc), Some((Kind::Rmc, Some("123519"))));
+        assert_eq!(
+            fix_sentence(b"$GNGGA,,,,,,0,00,,,,,,,*66"),
+            Some((Kind::Gga, None))
+        );
+        assert_eq!(fix_sentence(b"$GPGSV,2,1,07*4D"), None);
     }
 
     #[test]

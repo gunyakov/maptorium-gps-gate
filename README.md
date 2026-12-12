@@ -35,8 +35,9 @@ Programs that talk to gpsd (OpenCPN, Navit, foxtrotgps, cgps, gpspipe, chrony,
 Python `gps`) connect to a `gpsd` output as if it were gpsd, so gpsd itself is not
 needed. Supported: `VERSION` greeting, `?WATCH` with `json` (TPV and SKY objects),
 `nmea` or `raw` (the sentences as received), `?POLL`, `?VERSION`, `?DEVICES`, `?DEVICE`.
-TPV carries time, position, course, speed (m/s) and altitude above sea level (mode 3
-when GGA gives altitude); SKY carries satellites used and HDOP only, without a
+One TPV is sent per navigation cycle (once a second for most receivers): like gpsd,
+the gate learns which sentence ends a cycle. TPV carries time, position, course, speed
+(m/s) and altitude above sea level (mode 3 when GGA gives altitude); SKY carries satellites used and HDOP only, without a
 per-satellite list.
 
 Clients look for gpsd on port 2947 by default, the same port the default `tcp_server`
