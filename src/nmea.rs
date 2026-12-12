@@ -39,12 +39,12 @@ impl LineFramer {
     }
 }
 
-/// `$...*HH` or `!...*HH` with a matching XOR checksum.
+/// `$...*HH` with a matching XOR checksum. AIS (`!...`) is not passed on.
 pub fn is_valid(line: &[u8]) -> bool {
     let Some((&start, rest)) = line.split_first() else {
         return false;
     };
-    if start != b'$' && start != b'!' || rest.len() < 3 {
+    if start != b'$' || rest.len() < 3 {
         return false;
     }
     let (body, tail) = rest.split_at(rest.len() - 3);
@@ -166,6 +166,16 @@ mod tests {
         assert!(!is_valid(b"GPRMC*6A"));
         assert!(!is_valid(b"$*"));
         assert!(!is_valid(b""));
+    }
+
+    #[test]
+    fn ais_sentences_are_not_passed_on_even_with_a_good_checksum() {
+        let body = b"AIVDM,1,1,,A,15M67FC000G?ufbE`FepT@3n00Sa,0";
+        let checksum = body.iter().fold(0u8, |acc, b| acc ^ b);
+        let ais = format!("!{}*{checksum:02X}", std::str::from_utf8(body).unwrap());
+        let same_as_nmea = format!("${}*{checksum:02X}", std::str::from_utf8(body).unwrap());
+        assert!(is_valid(same_as_nmea.as_bytes()));
+        assert!(!is_valid(ais.as_bytes()));
     }
 
     #[test]
