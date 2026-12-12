@@ -82,7 +82,12 @@ fn run() -> Result<(), String> {
         shutdown.clone(),
     ));
     if args.tray {
-        show_tray(&runtime, snapshots.subscribe(), settings_url, shutdown.clone());
+        show_tray(
+            &runtime,
+            snapshots.subscribe(),
+            settings_url,
+            shutdown.clone(),
+        );
     }
     runtime.block_on(gate).map_err(|e| e.to_string())?
 }

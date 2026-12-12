@@ -3,9 +3,9 @@
 //! writes that same value, so the page always shows what the system will do.
 
 use serde::Serialize;
-use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct AutostartState {
@@ -80,8 +80,7 @@ fn desktop_entry(exe: &Path) -> String {
 mod registry {
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
-        RegSetKeyValueW,
+        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
     };
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -199,7 +198,10 @@ mod tests {
         autostart.set(true).unwrap();
         assert!(autostart.enabled());
         let text = std::fs::read_to_string(dir.join("maptorium-gps-gate.desktop")).unwrap();
-        assert!(text.contains("Exec=\"/opt/my gate/maptorium-gps-gate\"\n"), "{text}");
+        assert!(
+            text.contains("Exec=\"/opt/my gate/maptorium-gps-gate\"\n"),
+            "{text}"
+        );
 
         autostart.set(false).unwrap();
         assert!(!autostart.enabled());

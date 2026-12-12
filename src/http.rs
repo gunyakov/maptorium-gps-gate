@@ -49,8 +49,14 @@ pub fn router(api: Api) -> Router {
         .route_layer(middleware::from_fn_with_state(api.clone(), require_admin));
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
-        .route("/app.js", get(|| asset("text/javascript; charset=utf-8", APP_JS)))
-        .route("/app.css", get(|| asset("text/css; charset=utf-8", APP_CSS)))
+        .route(
+            "/app.js",
+            get(|| asset("text/javascript; charset=utf-8", APP_JS)),
+        )
+        .route(
+            "/app.css",
+            get(|| asset("text/css; charset=utf-8", APP_CSS)),
+        )
         .route("/icon.svg", get(|| asset("image/svg+xml", ICON_SVG)))
         .route("/api/status", get(status))
         .route("/api/nmea", get(nmea))
@@ -124,7 +130,10 @@ fn session_cookie(token: &str) -> HeaderValue {
 }
 
 fn cleared_cookie() -> HeaderValue {
-    let cookie = format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", auth::COOKIE);
+    let cookie = format!(
+        "{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+        auth::COOKIE
+    );
     HeaderValue::from_str(&cookie).expect("static cookie is a valid header")
 }
 
@@ -168,7 +177,11 @@ async fn logout(State(api): State<Api>, headers: HeaderMap) -> Response {
     if let Some(token) = token(&headers) {
         api.auth.logout(token);
     }
-    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared_cookie())]).into_response()
+    (
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, cleared_cookie())],
+    )
+        .into_response()
 }
 
 async fn set_password(State(api): State<Api>, Json(body): Json<Password>) -> Response {
@@ -203,7 +216,10 @@ async fn put_autostart(
     Json(change): Json<AutostartChange>,
 ) -> Result<Json<AutostartState>, (StatusCode, String)> {
     let Some(entry) = api.autostart.as_deref() else {
-        return Err((StatusCode::NOT_IMPLEMENTED, "autostart is not supported here".into()));
+        return Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "autostart is not supported here".into(),
+        ));
     };
     entry
         .set(change.enabled)
@@ -276,7 +292,13 @@ mod tests {
         }
     }
 
-    async fn call(api: &Api, method: &str, uri: &str, cookie: Option<&str>, body: &str) -> Response {
+    async fn call(
+        api: &Api,
+        method: &str,
+        uri: &str,
+        cookie: Option<&str>,
+        body: &str,
+    ) -> Response {
         let mut request = Request::builder().method(method).uri(uri);
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
@@ -300,43 +322,101 @@ mod tests {
         let api = api("open");
         let page = call(&api, "GET", "/", None, "").await;
         assert_eq!(page.status(), StatusCode::OK);
-        assert!(page.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("'self'"));
-        assert_eq!(call(&api, "GET", "/app.js", None, "").await.status(), StatusCode::OK);
-        assert_eq!(call(&api, "GET", "/api/status", None, "").await.status(), StatusCode::OK);
+        assert!(
+            page.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("'self'")
+        );
+        assert_eq!(
+            call(&api, "GET", "/app.js", None, "").await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&api, "GET", "/api/status", None, "").await.status(),
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]
     async fn password_locks_settings_until_login() {
         let api = api("lock");
         // No password yet: settings are open, and setting one keeps this browser in.
-        assert_eq!(call(&api, "GET", "/api/config", None, "").await.status(), StatusCode::OK);
-        let set = call(&api, "PUT", "/api/password", None, r#"{"password":"secret"}"#).await;
+        assert_eq!(
+            call(&api, "GET", "/api/config", None, "").await.status(),
+            StatusCode::OK
+        );
+        let set = call(
+            &api,
+            "PUT",
+            "/api/password",
+            None,
+            r#"{"password":"secret"}"#,
+        )
+        .await;
         assert_eq!(set.status(), StatusCode::NO_CONTENT);
         let mine = cookie_of(&set);
-        assert_eq!(call(&api, "GET", "/api/config", Some(&mine), "").await.status(), StatusCode::OK);
+        assert_eq!(
+            call(&api, "GET", "/api/config", Some(&mine), "")
+                .await
+                .status(),
+            StatusCode::OK
+        );
 
         // Anyone else is out, for reading and for writing.
-        assert_eq!(call(&api, "GET", "/api/config", None, "").await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            call(&api, "GET", "/api/config", None, "").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
         let config = serde_json::to_string(&Config::default()).unwrap();
-        assert_eq!(call(&api, "PUT", "/api/config", None, &config).await.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(call(&api, "DELETE", "/api/password", None, "").await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            call(&api, "PUT", "/api/config", None, &config)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&api, "DELETE", "/api/password", None, "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
         let on = r#"{"enabled":true}"#;
-        assert_eq!(call(&api, "PUT", "/api/autostart", None, on).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            call(&api, "PUT", "/api/autostart", None, on).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
 
         let wrong = call(&api, "POST", "/api/login", None, r#"{"password":"guess"}"#).await;
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
         let right = call(&api, "POST", "/api/login", None, r#"{"password":"secret"}"#).await;
         assert_eq!(right.status(), StatusCode::NO_CONTENT);
         let theirs = cookie_of(&right);
-        assert_eq!(call(&api, "PUT", "/api/config", Some(&theirs), &config).await.status(), StatusCode::OK);
+        assert_eq!(
+            call(&api, "PUT", "/api/config", Some(&theirs), &config)
+                .await
+                .status(),
+            StatusCode::OK
+        );
 
         call(&api, "POST", "/api/logout", Some(&theirs), "").await;
-        assert_eq!(call(&api, "GET", "/api/config", Some(&theirs), "").await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            call(&api, "GET", "/api/config", Some(&theirs), "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[test]
     fn settings_url_points_a_wildcard_bind_at_this_machine() {
-        assert_eq!(settings_url(([0, 0, 0, 0], 8947).into()), "http://127.0.0.1:8947/");
-        assert_eq!(settings_url(([192, 168, 1, 5], 80).into()), "http://192.168.1.5:80/");
+        assert_eq!(
+            settings_url(([0, 0, 0, 0], 8947).into()),
+            "http://127.0.0.1:8947/"
+        );
+        assert_eq!(
+            settings_url(([192, 168, 1, 5], 80).into()),
+            "http://192.168.1.5:80/"
+        );
     }
 }

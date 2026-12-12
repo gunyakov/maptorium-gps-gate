@@ -2,8 +2,8 @@
 //! whoever reaches the API (127.0.0.1 by default); with one, they need a session.
 //! The password hash lives in its own file, so a config PUT can never touch it.
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,9 @@ pub fn path_for(config_path: &Path) -> PathBuf {
 impl Auth {
     pub fn load(path: PathBuf) -> Result<Self, String> {
         let stored: Stored = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+            Ok(text) => {
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored::default(),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
@@ -96,7 +98,9 @@ impl Auth {
     pub async fn set_password(&self, password: Option<String>) -> Result<Option<String>, String> {
         let hash = match password {
             Some(p) if p.chars().count() < MIN_PASSWORD_LEN => {
-                return Err(format!("the password needs at least {MIN_PASSWORD_LEN} characters"));
+                return Err(format!(
+                    "the password needs at least {MIN_PASSWORD_LEN} characters"
+                ));
             }
             Some(p) => Some(
                 tokio::task::spawn_blocking(move || hash(&p))
@@ -105,7 +109,12 @@ impl Auth {
             ),
             None => None,
         };
-        save(&self.path, &Stored { password_hash: hash.clone() })?;
+        save(
+            &self.path,
+            &Stored {
+                password_hash: hash.clone(),
+            },
+        )?;
         let mut state = self.lock();
         state.sessions.clear();
         state.password_hash = hash;
@@ -115,10 +124,14 @@ impl Auth {
 
     fn open_session(&self) -> String {
         let token: String = random_bytes::<32>()
-            .iter().map(|b| format!("{b:02x}")).collect();
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let now = Instant::now();
         let mut state = self.lock();
-        state.sessions.retain(|_, born| now.duration_since(*born) < SESSION_TTL);
+        state
+            .sessions
+            .retain(|_, born| now.duration_since(*born) < SESSION_TTL);
         state.sessions.insert(token.clone(), now);
         token
     }
@@ -129,7 +142,9 @@ impl Auth {
 }
 
 fn live(sessions: &HashMap<String, Instant>, token: &str) -> bool {
-    sessions.get(token).is_some_and(|born| born.elapsed() < SESSION_TTL)
+    sessions
+        .get(token)
+        .is_some_and(|born| born.elapsed() < SESSION_TTL)
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {
@@ -147,8 +162,11 @@ fn hash(password: &str) -> Result<String, String> {
 }
 
 fn verify(password: &str, hash: &str) -> bool {
-    PasswordHash::new(hash)
-        .is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+    PasswordHash::new(hash).is_ok_and(|h| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &h)
+            .is_ok()
+    })
 }
 
 /// Temp file and rename, readable by the owner only on Unix.
@@ -163,7 +181,8 @@ fn save(path: &Path, stored: &Stored) -> Result<(), String> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    std::io::Write::write_all(&mut options.open(&tmp).map_err(fail)?, text.as_bytes()).map_err(fail)?;
+    std::io::Write::write_all(&mut options.open(&tmp).map_err(fail)?, text.as_bytes())
+        .map_err(fail)?;
     std::fs::rename(&tmp, path).map_err(fail)
 }
 
@@ -192,7 +211,11 @@ mod tests {
         let auth = Auth::load(path.clone()).unwrap();
         assert!(auth.allows(None));
 
-        let mine = auth.set_password(Some("secret".into())).await.unwrap().unwrap();
+        let mine = auth
+            .set_password(Some("secret".into()))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!auth.allows(None));
         assert!(!auth.allows(Some("forged")));
         assert!(auth.allows(Some(&mine)));
@@ -205,7 +228,10 @@ mod tests {
 
         let reloaded = Auth::load(path.clone()).unwrap();
         assert!(reloaded.password_set());
-        assert!(!reloaded.allows(Some(&mine)), "sessions do not survive a restart");
+        assert!(
+            !reloaded.allows(Some(&mine)),
+            "sessions do not survive a restart"
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -213,8 +239,16 @@ mod tests {
     async fn changing_or_removing_the_password_ends_old_sessions() {
         let path = temp_path("change");
         let auth = Auth::load(path.clone()).unwrap();
-        let first = auth.set_password(Some("secret".into())).await.unwrap().unwrap();
-        let second = auth.set_password(Some("better".into())).await.unwrap().unwrap();
+        let first = auth
+            .set_password(Some("secret".into()))
+            .await
+            .unwrap()
+            .unwrap();
+        let second = auth
+            .set_password(Some("better".into()))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!auth.allows(Some(&first)));
         assert!(auth.allows(Some(&second)));
         assert!(auth.login("secret".into()).await.is_none());
@@ -236,8 +270,14 @@ mod tests {
 
     #[test]
     fn token_is_found_among_other_cookies() {
-        assert_eq!(token_from_cookies("a=1; gate_session=abc; b=2"), Some("abc"));
+        assert_eq!(
+            token_from_cookies("a=1; gate_session=abc; b=2"),
+            Some("abc")
+        );
         assert_eq!(token_from_cookies("gate_sessionx=abc"), None);
-        assert_eq!(path_for(Path::new("/x/config.json")), Path::new("/x/config.auth.json"));
+        assert_eq!(
+            path_for(Path::new("/x/config.json")),
+            Path::new("/x/config.auth.json")
+        );
     }
 }
