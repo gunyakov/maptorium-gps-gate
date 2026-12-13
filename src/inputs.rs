@@ -34,10 +34,9 @@ pub async fn run(config: InputConfig, lines: Lines, report: Reporter) {
 async fn session(config: &InputConfig, lines: &Lines, report: &Reporter) -> Result<(), String> {
     match config {
         InputConfig::Serial { port, baud_rate } => {
-            let (port, baud_rate) = serial::detect(port.as_deref(), *baud_rate).await?;
-            let stream = serial::open(&port, baud_rate)?;
-            report_up(report, format!("{port} @ {baud_rate} baud"));
-            pump(stream, lines).await
+            let found = serial::detect(port.as_deref(), *baud_rate).await?;
+            report_up(report, format!("{} @ {} baud", found.port, found.baud_rate));
+            pump(found.stream, lines).await
         }
         InputConfig::TcpClient { host, port } => {
             let address = format!("{host}:{port}");

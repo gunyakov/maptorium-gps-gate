@@ -4,7 +4,7 @@ use crate::nmea::{self, LineFramer};
 use serde::Serialize;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio_serial::{SerialPortBuilderExt, SerialPortType, SerialStream};
+use tokio_serial::{SerialPort, SerialPortBuilderExt, SerialPortType, SerialStream};
 
 /// Most receivers ship at 4800 (NMEA standard) or 9600; the rest are common upgrades.
 const PROBE_BAUD_RATES: [u32; 6] = [4800, 9600, 38400, 115200, 19200, 57600];
@@ -59,8 +59,17 @@ pub fn open(port: &str, baud_rate: u32) -> Result<SerialStream, String> {
         .map_err(|e| format!("{port}: {e}"))
 }
 
+/// A port that delivered valid NMEA, still open.
+pub struct Found {
+    pub port: String,
+    pub baud_rate: u32,
+    pub stream: SerialStream,
+}
+
 /// Finds a port and baud rate that deliver valid NMEA. `None` fields are searched.
-pub async fn detect(port: Option<&str>, baud_rate: Option<u32>) -> Result<(String, u32), String> {
+/// The port stays open: Windows lets one handle at a time hold it, and a closed
+/// handle lingers until its cancelled read completes, so opening it again fails.
+pub async fn detect(port: Option<&str>, baud_rate: Option<u32>) -> Result<Found, String> {
     let ports: Vec<String> = match port {
         Some(port) => vec![port.to_string()],
         None => list()
@@ -70,20 +79,40 @@ pub async fn detect(port: Option<&str>, baud_rate: Option<u32>) -> Result<(Strin
             .collect(),
     };
     let rates = baud_rate.map_or(PROBE_BAUD_RATES.to_vec(), |rate| vec![rate]);
+    let mut unopened = Vec::new();
     for port in &ports {
-        for &rate in &rates {
-            if probe(port, rate).await {
-                return Ok((port.clone(), rate));
-            }
+        match scan(port, &rates).await {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => {}
+            Err(error) => unopened.push(error),
         }
     }
-    Err(format!("no NMEA on {ports:?} at {rates:?} baud"))
+    let mut error = format!("no NMEA on {ports:?} at {rates:?} baud");
+    for reason in unopened {
+        error += &format!("; {reason}");
+    }
+    Err(error)
 }
 
-async fn probe(port: &str, baud_rate: u32) -> bool {
-    let Ok(mut stream) = open(port, baud_rate) else {
-        return false;
-    };
+/// Tries each rate on one port, through one handle: reopening would race the old one.
+async fn scan(port: &str, rates: &[u32]) -> Result<Option<Found>, String> {
+    let mut stream = open(port, rates[0])?;
+    for &baud_rate in rates {
+        stream
+            .set_baud_rate(baud_rate)
+            .map_err(|e| format!("{port}: {e}"))?;
+        if probe(&mut stream).await {
+            return Ok(Some(Found {
+                port: port.to_string(),
+                baud_rate,
+                stream,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+async fn probe(stream: &mut SerialStream) -> bool {
     let search = async {
         let mut framer = LineFramer::default();
         let mut buf = [0u8; 512];
@@ -122,5 +151,14 @@ mod tests {
         assert!(looks_like_gps_port(&port("COM7", "unknown")));
         assert!(looks_like_gps_port(&port("/dev/ttyXR0", "usb")));
         assert!(!looks_like_gps_port(&port("/dev/ttyS4", "unknown")));
+    }
+
+    #[tokio::test]
+    async fn detect_says_why_a_port_would_not_open() {
+        let Err(error) = detect(Some("/dev/no-such-gps"), None).await else {
+            panic!("a missing port opened");
+        };
+        assert!(error.contains("/dev/no-such-gps: "), "{error}");
+        assert!(error.contains("No such file"), "{error}");
     }
 }
