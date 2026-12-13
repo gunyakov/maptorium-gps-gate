@@ -18,7 +18,7 @@ const STRINGS = {
     th_type: "Type", th_where: "Where", th_state: "State", th_clients: "Clients",
     starting: "starting", no_outputs: "No outputs.",
     "in.serial": "Serial GPS (COM / USB)", "in.tcp_client": "TCP client", "in.udp": "UDP listener",
-    "in.file": "Replay an NMEA log",
+    "in.file": "Replay an NMEA log", "in.http_json": "HTTP JSON (FOS Bridge)",
     "out.tcp_server": "TCP server (Maptorium)", "out.udp": "UDP", "out.serial": "Serial port",
     "out.virtual_serial": "Virtual serial port (Linux)", "out.file": "Log file",
     "out.gpsd": "gpsd server (OpenCPN, Navit, cgps…)",
@@ -27,11 +27,18 @@ const STRINGS = {
     add_output: "Add output", remove: "Remove",
     "f.port": "Port", "f.baud_rate": "Baud rate", "f.host": "Host", "f.bind": "Listen on",
     "f.target": "Send to", "f.path": "File", "f.interval_ms": "Interval, ms", "f.link": "Link path",
+    "f.url": "URL", "f.accept_invalid_certs": "Accept a self-signed certificate",
+    "f.latitude": "Latitude at", "f.longitude": "Longitude at", "f.speed_knots": "Speed (knots) at",
+    "f.course": "Course over ground at", "f.heading": "Heading at",
     "f.http_bind": "Settings page address", "f.no_data_timeout_secs": "No-data timeout, s",
     auto_port: "Auto: scan USB ports", auto_baud: "Auto", refresh_ports: "Refresh ports",
     "h.addr": "address:port, e.g. 0.0.0.0:2947",
     "h.udp_target": "255.255.255.255 sends to the whole network",
     "h.virtual_serial": "Programs open this path as a serial port",
+    "h.url": "Polled every interval; the answer becomes $GPRMC and $HEHDT",
+    "h.insecure": "FOS Bridge serves one; use only for a device on your own network",
+    "h.pointer": "JSON Pointer to a number in decimal degrees, e.g. /lat/value",
+    "h.opt_pointer": "JSON Pointer; leave empty if the device does not send it",
     "h.gpsd": "gpsd clients look on 127.0.0.1:2947; that port must be free of a TCP server output and of a system gpsd",
     "h.windows_serial": "COM3, or one end of a com0com pair",
     "h.http_bind": "127.0.0.1 — this computer only; 0.0.0.0 — the whole network (set a password). Applies after the gate restarts.",
@@ -71,7 +78,7 @@ const STRINGS = {
     th_type: "Тип", th_where: "Куда", th_state: "Состояние", th_clients: "Клиенты",
     starting: "запуск", no_outputs: "Выходов нет.",
     "in.serial": "GPS на COM / USB-порту", "in.tcp_client": "TCP-клиент", "in.udp": "Приём по UDP",
-    "in.file": "Проигрывать NMEA-лог",
+    "in.file": "Проигрывать NMEA-лог", "in.http_json": "HTTP JSON (FOS Bridge)",
     "out.tcp_server": "TCP-сервер (Maptorium)", "out.udp": "UDP", "out.serial": "COM-порт",
     "out.virtual_serial": "Виртуальный COM-порт (Linux)", "out.file": "Лог-файл",
     "out.gpsd": "gpsd-сервер (OpenCPN, Navit, cgps…)",
@@ -80,11 +87,18 @@ const STRINGS = {
     add_output: "Добавить выход", remove: "Удалить",
     "f.port": "Порт", "f.baud_rate": "Скорость", "f.host": "Хост", "f.bind": "Слушать на",
     "f.target": "Отправлять на", "f.path": "Файл", "f.interval_ms": "Интервал, мс", "f.link": "Путь ссылки",
+    "f.url": "URL", "f.accept_invalid_certs": "Принимать самоподписанный сертификат",
+    "f.latitude": "Широта в", "f.longitude": "Долгота в", "f.speed_knots": "Скорость (узлы) в",
+    "f.course": "Путевой угол в", "f.heading": "Курс в",
     "f.http_bind": "Адрес страницы настроек", "f.no_data_timeout_secs": "Тайм-аут без данных, с",
     auto_port: "Авто: искать на USB-портах", auto_baud: "Авто", refresh_ports: "Обновить порты",
     "h.addr": "адрес:порт, например 0.0.0.0:2947",
     "h.udp_target": "255.255.255.255 — рассылка на всю сеть",
     "h.virtual_serial": "Программы открывают этот путь как COM-порт",
+    "h.url": "Опрашивается с заданным интервалом; ответ превращается в $GPRMC и $HEHDT",
+    "h.insecure": "Такой у FOS Bridge; включайте только для устройства в своей сети",
+    "h.pointer": "JSON Pointer на число в десятичных градусах, например /lat/value",
+    "h.opt_pointer": "JSON Pointer; оставьте пустым, если устройство этого не отдаёт",
     "h.gpsd": "Клиенты gpsd ищут 127.0.0.1:2947; этот порт не должен быть занят TCP-сервером или системным gpsd",
     "h.windows_serial": "COM3 или один конец пары com0com",
     "h.http_bind": "127.0.0.1 — только этот компьютер; 0.0.0.0 — вся сеть (задайте пароль). Применится после перезапуска гейта.",
@@ -162,6 +176,14 @@ const INPUTS = {
   tcp_client: { make: () => ({ type: "tcp_client", host: "127.0.0.1", port: 2947 }),
     fields: [["host", "text"], ["port", "tcp_port"]] },
   udp: { make: () => ({ type: "udp", bind: "0.0.0.0:10110" }), fields: [["bind", "addr"]] },
+  http_json: { make: () => ({ type: "http_json",
+      url: "https://192.168.83.100:8921/api/dms/v1.0/request?type=vessel.navdata_request&local=true",
+      interval_ms: 1000, accept_invalid_certs: true, latitude: "/lat/value", longitude: "/lon/value",
+      speed_knots: "/sog/value", course: "/cog/value", heading: "/hdg/value" }),
+    fields: [["url", "url", "h.url"], ["interval_ms", "positive"], ["accept_invalid_certs", "check", "h.insecure"],
+      ["latitude", "pointer", "h.pointer"], ["longitude", "pointer", "h.pointer"],
+      ["speed_knots", "opt_pointer", "h.opt_pointer"], ["course", "opt_pointer", "h.opt_pointer"],
+      ["heading", "opt_pointer", "h.opt_pointer"]] },
   file: { make: () => ({ type: "file", path: "", interval_ms: 1000 }),
     fields: [["path", "text"], ["interval_ms", "positive"]] },
 };
@@ -184,6 +206,10 @@ const VALID = {
   addr: (v) => typeof v === "string" && ADDRESS.test(v.trim()),
   tcp_port: (v) => Number.isInteger(v) && v >= 1 && v <= 65535,
   positive: (v) => Number.isInteger(v) && v >= 1,
+  url: (v) => typeof v === "string" && /^https?:\/\/\S+$/.test(v.trim()),
+  pointer: (v) => typeof v === "string" && v.startsWith("/"),
+  opt_pointer: (v) => v === null || (typeof v === "string" && v.startsWith("/")),
+  check: (v) => typeof v === "boolean",
 };
 
 // ---- State ----
@@ -311,6 +337,7 @@ function field(object, key, kind, hint) {
     input.classList.toggle("invalid", VALID[kind] ? !VALID[kind](value) : false);
     updateSaveBar();
   };
+  if (kind === "check") return checkField(object, key, hint, changed);
   let control;
   if (kind === "port_auto" || kind === "baud_auto" || kind === "baud") {
     const choices = kind === "port_auto"
@@ -325,12 +352,24 @@ function field(object, key, kind, hint) {
     control = h("input", {
       type: numeric ? "number" : "text", value: object[key] ?? "", list: listId,
       spellcheck: "false", autocomplete: "off",
-      oninput: (e) => changed(e.target, numeric ? (e.target.value === "" ? null : Number(e.target.value)) : e.target.value),
+      oninput: (e) => changed(e.target, inputValue(kind, e.target.value)),
     });
     if (VALID[kind] && !VALID[kind](object[key])) control.classList.add("invalid");
   }
   const help = hint ?? (kind === "addr" ? "h.addr" : null);
   return h("label", { class: "field" }, t("f." + key), control, help ? h("small", {}, t(help)) : null);
+}
+
+/** What a text box holds, as the config wants it: numbers, or null for an empty optional. */
+function inputValue(kind, text) {
+  if (kind === "tcp_port" || kind === "positive") return text === "" ? null : Number(text);
+  if (kind === "opt_pointer") return text === "" ? null : text;
+  return text;
+}
+
+function checkField(object, key, hint, changed) {
+  const box = h("input", { type: "checkbox", checked: object[key], onchange: (e) => changed(e.target, e.target.checked) });
+  return h("div", { class: "field" }, h("label", { class: "check" }, box, t("f." + key)), hint ? h("small", {}, t(hint)) : null);
 }
 
 function typeSelect(kinds, prefix, current, onPick) {

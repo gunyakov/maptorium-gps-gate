@@ -54,7 +54,17 @@ pub fn is_valid(line: &[u8]) -> bool {
     let expected = std::str::from_utf8(&tail[1..])
         .ok()
         .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-    expected == Some(body.iter().fold(0u8, |acc, b| acc ^ b))
+    expected == Some(checksum(body))
+}
+
+/// XOR of the bytes between `$` and `*`.
+fn checksum(body: &[u8]) -> u8 {
+    body.iter().fold(0u8, |acc, b| acc ^ b)
+}
+
+/// `$body*HH`: frames a sentence the gate builds itself.
+pub fn sentence(body: &str) -> String {
+    format!("${body}*{:02X}", checksum(body.as_bytes()))
 }
 
 /// What the gate knows about the position, merged from RMC and GGA.

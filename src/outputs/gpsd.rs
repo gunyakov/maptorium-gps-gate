@@ -323,34 +323,9 @@ impl Cycle {
     }
 }
 
-/// Current UTC time in gpsd format, from the system clock.
+/// Current UTC time in gpsd format.
 pub fn now() -> String {
-    let since_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    format_utc(since_epoch.as_millis() as u64)
-}
-
-/// Milliseconds since 1970 into `YYYY-MM-DDThh:mm:ss.sssZ` (civil-from-days).
-fn format_utc(millis: u64) -> String {
-    let (days, ms_of_day) = (millis / 86_400_000, millis % 86_400_000);
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    let secs = ms_of_day / 1000;
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        secs / 3600,
-        secs / 60 % 60,
-        secs % 60,
-        ms_of_day % 1000
-    )
+    crate::utc::Utc::now().iso()
 }
 
 #[cfg(test)]
@@ -554,12 +529,5 @@ mod tests {
     #[test]
     fn no_sky_before_gga() {
         assert_eq!(sky(&Fix::default()), None);
-    }
-
-    #[test]
-    fn utc_formatting_matches_known_instants() {
-        assert_eq!(format_utc(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(format_utc(951_782_400_000), "2000-02-29T00:00:00.000Z");
-        assert_eq!(format_utc(1_796_819_719_123), "2026-12-09T12:35:19.123Z");
     }
 }

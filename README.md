@@ -15,9 +15,37 @@ in a built-in web page (with an optional admin password); a tray icon shows the 
 | `tcp_client` | `host`, `port`             | e.g. another gate, gpsd raw port, a ship's NMEA multiplexer |
 | `udp`        | `bind`                     | NMEA datagrams, e.g. `"0.0.0.0:10110"` |
 | `file`       | `path`, `interval_ms`      | replays an NMEA log in a loop (testing, demos) |
+| `http_json`  | `url`, `interval_ms`, `accept_invalid_certs`, `latitude`, `longitude`, `speed_knots`, `course`, `heading` | polls a JSON API such as FOS Bridge, see below |
 
 A lost source is retried every 3 s. Only `$` sentences with a valid checksum are passed on;
 AIS (`!AIVDM`) and other lines are dropped and counted as rejected.
+
+### HTTP JSON (FOS Bridge)
+
+`http_json` sends a GET to `url` every `interval_ms` and turns the answer into
+`$GPRMC` (time and date from this computer's clock, position, speed, course) and,
+when a heading is found, `$HEHDT`. These go to every output like any other sentence.
+Each value is found by a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901):
+`latitude` and `longitude` (decimal degrees) are required; `speed_knots`, `course`
+(over ground) and `heading` may be `null` or missing from the answer, and their fields
+stay empty. Numbers may also come as strings. An answer without a valid position, a
+non-2xx status or a network error puts the source down with the reason, and it is
+polled again 3 s later.
+
+The settings page proposes FOS Bridge 5.03 values: `https://192.168.83.100:8921/api/dms/v1.0/request?type=vessel.navdata_request&local=true`,
+`/lat/value`, `/lon/value`, `/sog/value`, `/cog/value`, `/hdg/value`, and
+`accept_invalid_certs: true` for its self-signed certificate. The gate does not read
+the `status` fields of the answer.
+
+```json
+"input": {
+  "type": "http_json",
+  "url": "https://192.168.83.100:8921/api/dms/v1.0/request?type=vessel.navdata_request&local=true",
+  "interval_ms": 1000, "accept_invalid_certs": true,
+  "latitude": "/lat/value", "longitude": "/lon/value",
+  "speed_knots": "/sog/value", "course": "/cog/value", "heading": "/hdg/value"
+}
+```
 
 ## Outputs (any number)
 

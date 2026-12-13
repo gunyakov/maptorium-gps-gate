@@ -30,11 +30,32 @@ pub enum InputConfig {
     Udp {
         bind: SocketAddr,
     },
+    /// Polls a JSON API (e.g. FOS Bridge) and turns the answer into RMC and HDT.
+    HttpJson(HttpJsonSource),
     /// Replays an NMEA log in a loop, one line every `interval_ms`.
     File {
         path: PathBuf,
         interval_ms: u64,
     },
+}
+
+/// Values are found by JSON Pointer; a missing optional one leaves its field empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpJsonSource {
+    pub url: String,
+    pub interval_ms: u64,
+    /// Accepts a self-signed certificate, as FOS Bridge serves.
+    pub accept_invalid_certs: bool,
+    /// Decimal degrees, north positive.
+    pub latitude: String,
+    /// Decimal degrees, east positive.
+    pub longitude: String,
+    pub speed_knots: Option<String>,
+    /// Course over ground, degrees true.
+    pub course: Option<String>,
+    /// Heading, degrees true; sent as HDT.
+    pub heading: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +141,25 @@ mod tests {
         save(&path, &changed).unwrap();
         assert_eq!(load_or_create(&path).unwrap(), changed);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn http_json_source_reads_the_flat_object_the_settings_page_writes() {
+        let json = r#"{"type":"http_json","url":"https://192.168.83.100:8921/x","interval_ms":1000,
+            "accept_invalid_certs":true,"latitude":"/lat/value","longitude":"/lon/value",
+            "speed_knots":"/sog/value","course":null,"heading":"/hdg/value"}"#;
+        let InputConfig::HttpJson(source) = serde_json::from_str(json).unwrap() else {
+            panic!("not http_json");
+        };
+        assert_eq!(
+            (source.course.as_deref(), source.heading.as_deref()),
+            (None, Some("/hdg/value"))
+        );
+        let back = serde_json::to_value(InputConfig::HttpJson(source)).unwrap();
+        assert_eq!(back["type"], "http_json");
+        assert_eq!(back["latitude"], "/lat/value");
+        let typo = json.replace("\"heading\"", "\"headnig\"");
+        assert!(serde_json::from_str::<InputConfig>(&typo).is_err());
     }
 
     #[test]

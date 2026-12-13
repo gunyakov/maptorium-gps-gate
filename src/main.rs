@@ -15,6 +15,7 @@ mod outputs;
 mod serial;
 #[cfg(any(target_os = "linux", windows))]
 mod tray;
+mod utc;
 
 use crate::auth::Auth;
 use crate::autostart::Autostart;

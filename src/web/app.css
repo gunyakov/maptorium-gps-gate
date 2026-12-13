@@ -155,8 +155,8 @@ td.error { color: var(--danger); }
 
 /* Forms */
 .fields { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
-label.field { display: grid; gap: 6px; font-size: 13px; color: var(--ink-mute); }
-label.field small { color: var(--ink-mute-2); font-size: 12px; }
+.field { display: grid; gap: 6px; font-size: 13px; color: var(--ink-mute); }
+.field small { color: var(--ink-mute-2); font-size: 12px; }
 
 input:not([type=checkbox]), select {
   width: 100%;

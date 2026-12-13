@@ -11,6 +11,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 
+mod http_json;
+
 const RETRY_DELAY: Duration = Duration::from_secs(3);
 
 type Lines = mpsc::Sender<Bytes>;
@@ -52,12 +54,9 @@ async fn session(config: &InputConfig, lines: &Lines, report: &Reporter) -> Resu
             report_up(report, format!("listening on {bind}"));
             receive_datagrams(socket, lines).await
         }
+        InputConfig::HttpJson(source) => http_json::poll(source, lines, report).await,
         InputConfig::File { path, interval_ms } => {
-            let text = tokio::fs::read(path)
-                .await
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            report_up(report, format!("replaying {}", path.display()));
-            replay(path, &text, Duration::from_millis(*interval_ms), lines).await
+            replay(path, Duration::from_millis(*interval_ms), lines, report).await
         }
     }
 }
@@ -93,8 +92,17 @@ async fn receive_datagrams(socket: UdpSocket, lines: &Lines) -> Result<(), Strin
     }
 }
 
-async fn replay(path: &Path, text: &[u8], interval: Duration, lines: &Lines) -> Result<(), String> {
-    let all = LineFramer::default().push(&[text, b"\n"].concat());
+async fn replay(
+    path: &Path,
+    interval: Duration,
+    lines: &Lines,
+    report: &Reporter,
+) -> Result<(), String> {
+    let text = tokio::fs::read(path)
+        .await
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    report_up(report, format!("replaying {}", path.display()));
+    let all = LineFramer::default().push(&[&text[..], b"\n"].concat());
     if all.is_empty() {
         return Err(format!("{}: no lines", path.display()));
     }
@@ -145,6 +153,89 @@ mod tests {
         }
         assert!(saw_up);
         task.abort();
+    }
+
+    /// Serves `body` with `status` at /nav on a free local port.
+    async fn json_server(status: u16, body: &'static str) -> String {
+        use axum::http::StatusCode;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/nav", listener.local_addr().unwrap());
+        let reply = (StatusCode::from_u16(status).unwrap(), body);
+        let app =
+            axum::Router::new().route("/nav", axum::routing::get(move || async move { reply }));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+
+    fn http_json(url: String) -> InputConfig {
+        InputConfig::HttpJson(crate::config::HttpJsonSource {
+            url,
+            interval_ms: 50,
+            accept_invalid_certs: false,
+            latitude: "/lat/value".into(),
+            longitude: "/lon/value".into(),
+            speed_knots: Some("/sog/value".into()),
+            course: Some("/cog/value".into()),
+            heading: Some("/hdg/value".into()),
+        })
+    }
+
+    #[tokio::test]
+    async fn http_json_input_polls_and_delivers_rmc_and_hdt() {
+        let body = r#"{"lat":{"status":"ok","value":40.258331},"lon":{"status":"ok","value":121.390708},
+                      "sog":{"value":0.2},"cog":{"value":12.5},"hdg":{"value":86.1}}"#;
+        let url = json_server(200, body).await;
+        let (tx, mut rx) = mpsc::channel(8);
+        let (report, _events) = hub::reporter();
+        let task = tokio::spawn(run(http_json(url), tx, report));
+
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            let line = tokio::time::timeout(Duration::from_secs(5), rx.recv());
+            got.push(String::from_utf8(line.await.unwrap().unwrap().to_vec()).unwrap());
+        }
+        assert!(
+            got.iter()
+                .all(|line| crate::nmea::is_valid(line.as_bytes()))
+        );
+        assert!(
+            got[0].starts_with("$GPRMC,")
+                && got[0].contains(",4015.49986,N,12123.44248,E,0.20,12.5,")
+        );
+        assert!(got[1].starts_with("$HEHDT,86.1,T*"));
+        assert!(got[2].starts_with("$GPRMC,"), "polled again: {got:?}");
+        task.abort();
+    }
+
+    /// Runs an http_json input and returns its first Down reason.
+    async fn http_json_down_reason(url: &str) -> String {
+        let (tx, _rx) = mpsc::channel(8);
+        let (report, mut events) = hub::reporter();
+        let task = tokio::spawn(run(http_json(url.to_string()), tx, report));
+        let error = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), events.recv());
+            if let hub::Event::Input(LinkState::Down { error }) = event.await.unwrap().unwrap() {
+                break error;
+            }
+        };
+        task.abort();
+        error
+    }
+
+    #[tokio::test]
+    async fn http_json_input_reports_why_it_is_down() {
+        let url = json_server(503, "busy").await;
+        let error = http_json_down_reason(&url).await;
+        assert!(error.contains("503"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn http_json_connection_error_names_the_url_once() {
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/nav", closed.local_addr().unwrap());
+        drop(closed);
+        let error = http_json_down_reason(&url).await;
+        assert_eq!(error.matches(&url).count(), 1, "{error}");
     }
 
     #[tokio::test]
