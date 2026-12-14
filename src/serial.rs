@@ -94,9 +94,35 @@ pub async fn detect(port: Option<&str>, baud_rate: Option<u32>) -> Result<Found,
     Err(error)
 }
 
+/// On Windows a handle closed a moment ago (a restart after new settings, a
+/// reconnect) still holds the port until its cancelled read completes, and the
+/// port answers "Access is denied" meanwhile; give it that moment.
+#[cfg(windows)]
+const OPEN_ATTEMPTS: u32 = 6;
+#[cfg(not(windows))]
+const OPEN_ATTEMPTS: u32 = 1;
+const OPEN_RETRY_DELAY: Duration = Duration::from_millis(200);
+
+/// Calls `open` until it succeeds or `attempts` run out; the last error wins.
+async fn with_retries<T>(
+    attempts: u32,
+    delay: Duration,
+    mut open: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut result = open();
+    for _ in 1..attempts {
+        if result.is_ok() {
+            break;
+        }
+        tokio::time::sleep(delay).await;
+        result = open();
+    }
+    result
+}
+
 /// Tries each rate on one port, through one handle: reopening would race the old one.
 async fn scan(port: &str, rates: &[u32]) -> Result<Option<Found>, String> {
-    let mut stream = open(port, rates[0])?;
+    let mut stream = with_retries(OPEN_ATTEMPTS, OPEN_RETRY_DELAY, || open(port, rates[0])).await?;
     for &baud_rate in rates {
         stream
             .set_baud_rate(baud_rate)
@@ -151,6 +177,29 @@ mod tests {
         assert!(looks_like_gps_port(&port("COM7", "unknown")));
         assert!(looks_like_gps_port(&port("/dev/ttyXR0", "usb")));
         assert!(!looks_like_gps_port(&port("/dev/ttyS4", "unknown")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn open_is_retried_until_the_old_handle_lets_go() {
+        let mut calls = 0;
+        let opened = with_retries(6, OPEN_RETRY_DELAY, || {
+            calls += 1;
+            if calls < 3 {
+                Err(format!("busy {calls}"))
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(opened, Ok(3));
+
+        let mut calls = 0;
+        let failed: Result<(), String> = with_retries(2, OPEN_RETRY_DELAY, || {
+            calls += 1;
+            Err(format!("busy {calls}"))
+        })
+        .await;
+        assert_eq!(failed, Err("busy 2".into()));
     }
 
     #[tokio::test]

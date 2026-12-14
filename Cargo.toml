@@ -40,4 +40,5 @@ strip = true
 lto = "thin"
 
 [dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
