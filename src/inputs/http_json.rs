@@ -16,7 +16,7 @@ const MIN_INTERVAL: Duration = Duration::from_millis(50);
 /// Polls the source's URL every interval; returns on the first failure, with the reason.
 pub async fn poll(source: &HttpJsonSource, lines: &Lines, report: &Reporter) -> Result<(), String> {
     let url = &source.url;
-    let client = client(source.accept_invalid_certs)?;
+    let client = client(url, source.accept_invalid_certs)?;
     let interval = Duration::from_millis(source.interval_ms);
     let mut tick = tokio::time::interval(interval.max(MIN_INTERVAL));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -33,12 +33,31 @@ pub async fn poll(source: &HttpJsonSource, lines: &Lines, report: &Reporter) -> 
     }
 }
 
-fn client(accept_invalid_certs: bool) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+fn client(url: &str, accept_invalid_certs: bool) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
-        .tls_danger_accept_invalid_certs(accept_invalid_certs)
-        .build()
-        .map_err(|e| chain(&e))
+        .tls_danger_accept_invalid_certs(accept_invalid_certs);
+    if is_plain_http(url) {
+        // No TLS, so no certificates: without this, a system with no CA store
+        // (a minimal Linux, a build chroot) could not even build the client.
+        builder = builder.tls_certs_only([]);
+    }
+    builder.build().map_err(|e| {
+        let text = chain(&e);
+        if text.contains("No CA certificates") {
+            format!(
+                "{text}; install the system CA certificates (ca-certificates), \
+                 or allow a self-signed certificate for a device on your own network"
+            )
+        } else {
+            text
+        }
+    })
+}
+
+fn is_plain_http(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
 }
 
 async fn fetch(client: &reqwest::Client, url: &str) -> Result<Value, String> {
@@ -122,6 +141,14 @@ fn degrees_minutes(value: f64, degree_digits: usize, hemispheres: [char; 2]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_http_goes_without_certificates() {
+        assert!(is_plain_http("http://10.0.0.5/nav"));
+        assert!(is_plain_http("HTTP://10.0.0.5/nav"));
+        assert!(!is_plain_http("https://10.0.0.5/nav"));
+        assert!(!is_plain_http("htt"));
+    }
     use crate::nmea::{self, Fix};
     use serde_json::json;
 

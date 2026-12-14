@@ -1,6 +1,6 @@
 [package]
 name = "maptorium-gps-gate"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "NMEA splitter for Maptorium: one GPS source, many outputs, tray status, HTTP settings"
 license = "MIT OR Apache-2.0"
