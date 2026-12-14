@@ -21,8 +21,12 @@ ExclusiveArch:  x86_64 aarch64
 
 BuildRequires:  cargo >= 1.88
 BuildRequires:  rust >= 1.88
+# aws-lc-sys (TLS for the http_json input) compiles C.
+BuildRequires:  gcc
 BuildRequires:  hicolor-icon-theme
 Requires:       hicolor-icon-theme
+# The system certificates, for https sources with a real certificate.
+Recommends:     ca-certificates
 
 %description
 Reads NMEA from one source (a serial GPS, found automatically, a TCP

@@ -46,7 +46,8 @@ License: MIT or Apache-2.0
 COPYRIGHT
 chmod 644 "$doc/copyright"
 
-# Pure Rust: the tray talks D-Bus itself and serial ports need no libudev.
+# Pure Rust: the tray talks D-Bus itself, serial ports need no libudev and TLS is
+# rustls; https sources with a real certificate check it against ca-certificates.
 mkdir -p "$pkg/DEBIAN"
 cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: $package
@@ -58,6 +59,7 @@ Maintainer: Gunyakov <web@gunyakov.pro>
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
 Homepage: https://github.com/gunyakov/maptorium-gps-gate
 Depends: libc6 (>= $glibc), libgcc-s1
+Recommends: ca-certificates
 Description: NMEA splitter for Maptorium with a tray status icon
  Reads NMEA from one source (a serial GPS, found automatically, a TCP
  server, UDP or a log file) and hands it to many programs at once: a TCP

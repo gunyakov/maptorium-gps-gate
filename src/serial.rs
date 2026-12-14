@@ -158,7 +158,7 @@ mod tests {
         let Err(error) = detect(Some("/dev/no-such-gps"), None).await else {
             panic!("a missing port opened");
         };
-        assert!(error.contains("/dev/no-such-gps: "), "{error}");
-        assert!(error.contains("No such file"), "{error}");
+        // The reason after the name is the OS's own words, which differ by system.
+        assert!(error.contains("baud; /dev/no-such-gps: "), "{error}");
     }
 }
